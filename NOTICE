@@ -9,3 +9,9 @@ version 3 only. See LICENSE and COPYING for the complete terms.
 Third-party components retain their own copyrights and licenses. Their notices
 are included in third_party/, rust_backend/NOTICE, assets/licenses/, and the
 application's Licenses page.
+
+Spotify integration (android/.../spotify, assets/spotify_bridge.js,
+lib/**/spotify*): the Web Player approach is informed by Revera
+(https://github.com/caruno-git/Revera) and Myspoti
+(https://github.com/kota-zo/myspoti), both GPL-3.0. Distribute builds that
+include it under GPL-3.0 (see COPYING) with complete source code.

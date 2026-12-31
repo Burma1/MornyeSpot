@@ -678,6 +678,7 @@ open class MainActivity: DiscordRpcActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         AudioOpenBridge.attach(flutterEngine.dartExecutor.binaryMessenger)
+        com.zarz.mornye.spotify.SpotifyHost.attach(this, flutterEngine.dartExecutor.binaryMessenger)
         // Select and initialize the runtime before Flutter can dispatch a call.
         val selectedBackend = coreBackend
         sweepStaleCacheFiles()

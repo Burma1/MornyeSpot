@@ -8,6 +8,8 @@ import 'package:cupertino_ui/cupertino_ui.dart'
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:mornye/screens/spotify/spotify_home_card.dart';
+import 'package:mornye/services/spotify/spotify_service.dart';
 import 'package:mornye/widgets/app_snack_bar.dart';
 import 'package:mornye/widgets/backup_restore_flow.dart'
     show pickAndRestoreBackup;
@@ -1389,6 +1391,8 @@ class _HomeTabState extends ConsumerState<HomeTab>
                         const SliverToBoxAdapter(child: AppCrashBanner()),
                       if (_showsSearch && !searchToolbar)
                         _buildSearchBarSliver(),
+                      if (_showsHome && SpotifyService.supported)
+                        const SliverToBoxAdapter(child: SpotifyHomeCard()),
                       _buildHomeIntroSliver(
                         sectionMotion: sectionMotion,
                         colorScheme: colorScheme,

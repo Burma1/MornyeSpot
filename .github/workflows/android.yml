@@ -1,0 +1,132 @@
+name: Android APK (debug-signed)
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+    inputs:
+      build_type:
+        description: "release = быстрый APK, debug = отладочный (.debug, ставится рядом с Mornye)"
+        type: choice
+        options: [release, debug]
+        default: release
+      abis:
+        description: "Архитектуры"
+        type: choice
+        options: ["arm64-v8a", "arm64-v8a,armeabi-v7a"]
+        default: "arm64-v8a"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      MORNYE_DISCORD_SDK: "0" # Lite-сборка: секреты не нужны
+      MORNYE_RUST_ANDROID_ABIS: ${{ inputs.abis || 'arm64-v8a' }}
+      BUILD_TYPE: ${{ inputs.build_type || 'release' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Test Spotify bridge
+        run: node scripts/test_spotify_bridge.js
+
+      - name: Setup Java
+        uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          channel: stable
+          flutter-version-file: .fvmrc
+          cache: true
+
+      - name: Prepare Flutter framework patch
+        run: dart scripts/prepare_flutter_sdk.dart
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6 # v6.4.0
+        with:
+          gradle-version: "9.9.4"
+
+      - name: Install Android SDK and NDK
+        run: |
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$sdkmanager" --licenses > /dev/null || true
+          "$sdkmanager" "ndk;30.0.16248370" "platforms;android-37.0" "build-tools;37.0.0" "cmake;4.4.5"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/30.0.16248370" >> "$GITHUB_ENV"
+
+      - name: Install Rust toolchain
+        working-directory: rust_backend
+        run: |
+          rustup show
+          sudo apt-get update
+          sudo apt-get install -y libclang-dev
+
+      - name: Cache Cargo
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            rust_backend/target
+          key: cargo-apk-${{ runner.os }}-${{ hashFiles('rust_backend/rust-toolchain.toml', 'rust_backend/Cargo.lock') }}
+
+      # Постоянный debug-ключ из репозитория: новые APK ставятся поверх старых.
+      - name: Install debug keystore
+        run: |
+          mkdir -p "$HOME/.android"
+          cp .github/debug.keystore "$HOME/.android/debug.keystore"
+          echo "ANDROID_USER_HOME=$HOME/.android" >> "$GITHUB_ENV"
+
+      - name: Get dependencies
+        run: |
+          flutter pub get
+          dart scripts/gen_l10n.dart
+          echo "flutter.sdk=$FLUTTER_ROOT" > android/local.properties
+
+      - name: Build APK
+        run: |
+          if [[ "$BUILD_TYPE" == "release" ]]; then
+            # Без android/key.properties Gradle подписывает release debug-ключом.
+            bash scripts/build_android.sh --lite --target lib/main.dart
+          else
+            platforms=android-arm64
+            [[ "$MORNYE_RUST_ANDROID_ABIS" == *armeabi-v7a* ]] && platforms=android-arm64,android-arm
+            flutter build apk --debug --split-per-abi --target-platform "$platforms" \
+              --target lib/main.dart --dart-define=MORNYE_MOBILE=true
+          fi
+
+      - name: Collect and verify APKs
+        run: |
+          mkdir -p dist
+          shopt -s nullglob
+          apks=(build/app/outputs/flutter-apk/*-"$BUILD_TYPE".apk)
+          (( ${#apks[@]} )) || { echo "APK не найден"; exit 1; }
+          expected="$(keytool -list -v -keystore .github/debug.keystore -storepass android \
+            -alias androiddebugkey | awk '/SHA256:/ {print $2}' | tr -d ':' | tr 'A-F' 'a-f')"
+          for apk in "${apks[@]}"; do
+            certs="$("$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --print-certs "$apk")"
+            echo "$certs"
+            grep -qi "$expected" <<< "$certs" || { echo "Чужая подпись: $apk"; exit 1; }
+            cp "$apk" "dist/mornye-$(basename "$apk" | sed 's/^app-//')"
+          done
+          (cd dist && sha256sum *.apk > SHA256SUMS.txt)
+
+      - name: Upload APK
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mornye-android-${{ env.BUILD_TYPE }}
+          path: dist/
+          if-no-files-found: error

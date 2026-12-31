@@ -325,6 +325,7 @@ dependencies {
     implementation("androidx.appfunctions:appfunctions:1.0.0")
     ksp("androidx.appfunctions:appfunctions-compiler:1.0.0")
     implementation("androidx.documentfile:documentfile:1.1.0")
+    implementation("androidx.webkit:webkit:1.14.0")
     implementation("androidx.activity:activity-ktx:1.13.1")
     implementation("com.google.android.gms:play-services-cast-framework:23.0.0")
     // Scans the pairing code of Mornye Link without a camera permission.
