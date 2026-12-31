@@ -8,6 +8,9 @@
     try { window.MornyeNative.postMessage(JSON.stringify({ type: type, data: data })); } catch (e) {}
   }
 
+  function log(text) { send('log', text); }
+  var joined = false; // the page's device is registered in Spotify Connect
+
   // The player must see a desktop browser.
   try { Object.defineProperty(navigator, 'platform', { get: function () { return 'Linux x86_64'; } }); } catch (e) {}
 
@@ -146,6 +149,14 @@
       if (url.indexOf('widevine-license') >= 0) {
         result.then(function (res) { licence = 'HTTP ' + res.status; }, function () { licence = 'нет сети'; });
       }
+      if (/connect-state\/v1|track-playback\/v1|widevine-license|storage-resolve|player\/command/.test(url)) {
+        var method = (arguments[1] && arguments[1].method) || (input && input.method) || 'GET';
+        var path = url.split('?')[0].slice(0, 140);
+        result.then(function (res) {
+          log(method + ' ' + path + ' -> ' + res.status);
+          if (method === 'PUT' && path.indexOf('/connect-state/v1/devices/') >= 0 && res.ok) joined = true;
+        }, function (e) { log(method + ' ' + path + ' failed: ' + e.message); });
+      }
       if (url.indexOf('/pathfinder/') >= 0) {
         result.then(function (res) { return res.clone().json(); }).then(received).catch(function () {});
       }
@@ -234,7 +245,13 @@
       if (mine !== attempt) return ok();
       send('result', { id: id, error: reason + ' (лицензия: ' + licence + ')' });
     }
+    log('play ' + uri + ' at ' + positionMs + ', joined=' + joined);
     until(findServices, 30000).then(function (s) {
+      // As Revera does: a play sent before the device has joined is lost.
+      return until(function () { return joined || !window.fetch; }, 8000).then(
+        function () { return s; },
+        function () { log('device not joined after 8 s, playing anyway'); return s; });
+    }).then(function (s) {
       if (mine !== attempt) return ok();
       var player = s.player;
       var state = player.getState();
@@ -247,8 +264,8 @@
       playing = null;
       try { player.setRepeat(0); player.setShuffle(false); } catch (e) {}
       var context = { uri: uri, url: 'context://' + uri, pages: [{ items: [{ uri: uri }] }] };
-      return Promise.resolve(player.play(context, {}, positionMs ? { seekTo: positionMs } : {}))
-        .then(function () {
+      function send_() { return player.play(context, {}, positionMs ? { seekTo: positionMs } : {}); }
+      function started(ms) {
           return until(function () {
             if (mine !== attempt) return true;
             var now = player.getState();
@@ -257,7 +274,15 @@
             var wanted = now.item.uri === uri || now.item.uri !== before;
             if (wanted) playing = now.item.uri;
             return wanted;
-          }, 25000);
+          }, ms);
+      }
+      return Promise.resolve(send_()).then(function () { return started(10000); })
+        .catch(function (e) {
+          if (mine !== attempt) return true;
+          var st = player.getState() || {};
+          log('not started (' + e.message + '), item=' + (st.item && st.item.uri) + ' paused=' + st.isPaused +
+            ' buffering=' + st.isBuffering + ', sending again');
+          return Promise.resolve(send_()).then(function () { return started(20000); });
         }).then(ok);
     }).catch(function (e) {
       fail(services ? 'Spotify не начал воспроизведение: ' + e.message : 'Веб-плеер Spotify не загрузился');

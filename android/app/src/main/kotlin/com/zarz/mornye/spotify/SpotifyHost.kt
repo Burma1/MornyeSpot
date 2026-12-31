@@ -172,6 +172,7 @@ object SpotifyHost {
 
     private fun finish(id: Int, error: String?, value: String?) {
         val result = pending.remove(id) ?: return
+        log("request $id: ${error ?: "ok"}")
         if (error == null) result.success(value) else result.error("spotify", error, null)
     }
 
@@ -262,6 +263,14 @@ object SpotifyHost {
         view.settings.mediaPlaybackRequiresUserGesture = false
         view.settings.useWideViewPort = true
         desktop(view.settings, context)
+        // The page is never seen: skipping its pictures makes Home arrive sooner.
+        view.settings.blockNetworkImage = true
+        // As Revera does: no X-Requested-With, which no desktop browser sends.
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
+            WebSettingsCompat.setRequestedWithHeaderOriginAllowList(view.settings, emptySet())
+        } else {
+            log("X-Requested-With cannot be turned off on this WebView")
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             view.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
         }
@@ -273,6 +282,13 @@ object SpotifyHost {
         val script = context.assets.open("spotify_bridge.js").bufferedReader().use { it.readText() }
         WebViewCompat.addDocumentStartJavaScript(view, script, setOf(ORIGIN))
         view.webChromeClient = object : WebChromeClient() {
+            override fun onConsoleMessage(message: android.webkit.ConsoleMessage): Boolean {
+                if (message.messageLevel() == android.webkit.ConsoleMessage.MessageLevel.ERROR) {
+                    log("console: ${message.message().take(300)}")
+                }
+                return true
+            }
+
             override fun onPermissionRequest(request: PermissionRequest) {
                 val drm = PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID
                 if (request.origin.host == "open.spotify.com" && drm in request.resources) {
@@ -288,6 +304,7 @@ object SpotifyHost {
                 main.postDelayed({
                     if (web !== view) return@postDelayed
                     pageReady = true
+                    log("page ready")
                     val queued = waiting.toList()
                     waiting.clear()
                     queued.forEach { script(it) }
@@ -334,12 +351,15 @@ object SpotifyHost {
                     emit("shelves", data.toString())
                 }
                 "collection" -> emit("collection", message.getJSONObject("data").toString())
+                "log" -> log(message.getString("data"))
                 "player" -> emit("player", message.getJSONObject("data").toString())
             }
         } catch (_: org.json.JSONException) {
             // A message the bridge did not write.
         }
     }
+
+    private fun log(text: String) = emit("log", JSONObject.quote(text))
 
     private fun emit(method: String, json: String) {
         main.post { channel?.invokeMethod(method, json) }

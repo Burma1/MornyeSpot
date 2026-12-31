@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:mornye/utils/logger.dart';
 
 class SpotifyItem {
   const SpotifyItem({
@@ -53,6 +54,7 @@ class SpotifyService {
   }
 
   static final SpotifyService instance = SpotifyService._();
+  static final _log = AppLogger('Spotify');
   static const _channel = MethodChannel('com.zarz.mornye/spotify');
 
   static bool get supported =>
@@ -88,10 +90,18 @@ class SpotifyService {
   }
 
   /// Throws a [PlatformException] that says why the track did not start.
-  Future<void> play(String uri, int positionMs) => _channel.invokeMethod<void>(
-    'play',
-    {'uri': uri, 'positionMs': positionMs},
-  );
+  Future<void> play(String uri, int positionMs) async {
+    try {
+      await _channel.invokeMethod<void>('play', {
+        'uri': uri,
+        'positionMs': positionMs,
+      });
+    } on PlatformException catch (e) {
+      // The player shows a generic text for timeouts; keep the real reason.
+      _log.e('play $uri failed: ${e.message}');
+      rethrow;
+    }
+  }
 
   Future<String> diagnose() async =>
       await _quiet<String>('diagnose') ?? error.value ?? 'Нет ответа';
@@ -111,6 +121,8 @@ class SpotifyService {
   Future<void> _onEvent(MethodCall call) async {
     final data = jsonDecode(call.arguments as String);
     switch (call.method) {
+      case 'log':
+        _log.i(data as String);
       case 'login':
         loggedIn.value = data == true;
         home.value = const [];
@@ -119,6 +131,7 @@ class SpotifyService {
         collections.value = const {};
       case 'error':
         error.value = data as String;
+        _log.e(data);
       case 'player':
         _player.add(data as Map<String, dynamic>);
       case 'collection':
@@ -134,6 +147,7 @@ class SpotifyService {
         }
       case 'shelves':
         final map = data as Map<String, dynamic>;
+        _log.i('shelves received: ${map['kind']}');
         final shelves = [
           for (final shelf in map['shelves'] as List<dynamic>)
             SpotifyShelf((shelf as Map<String, dynamic>)['title'] as String, [

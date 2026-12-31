@@ -1,4 +1,6 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:mornye/providers/settings_provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:mornye/services/cover_cache_manager.dart';
@@ -68,6 +70,40 @@ class AboutPage extends StatelessWidget {
                 child: _AppHeaderCard(),
               ),
             ),
+
+          SliverToBoxAdapter(
+            child: SettingsGroup(
+              connected: true,
+              children: [
+                Consumer(
+                  builder: (context, ref, _) {
+                    final on = ref.watch(
+                      settingsProvider.select((s) => s.enableLogging),
+                    );
+                    return SettingsSwitchItem(
+                      icon: Icons.bug_report_outlined,
+                      title: context.l10n.optionsDetailedLogging,
+                      subtitle: on
+                          ? context.l10n.optionsDetailedLoggingOn
+                          : context.l10n.optionsDetailedLoggingOff,
+                      value: on,
+                      onChanged: (v) => ref
+                          .read(settingsProvider.notifier)
+                          .setEnableLogging(v),
+                    );
+                  },
+                ),
+                SettingsItem(
+                  icon: Icons.article_outlined,
+                  title: context.l10n.logTitle,
+                  subtitle: context.l10n.settingsLogsSubtitle,
+                  showDivider: false,
+                  onTap: () =>
+                      pushPage<void>(context, (_) => const LogScreen()),
+                ),
+              ],
+            ),
+          ),
 
           ...settingsSectionSlivers(
             title: context.l10n.aboutContributors,

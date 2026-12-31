@@ -1391,8 +1391,6 @@ class _HomeTabState extends ConsumerState<HomeTab>
                         const SliverToBoxAdapter(child: AppCrashBanner()),
                       if (_showsSearch && !searchToolbar)
                         _buildSearchBarSliver(),
-                      if (_showsHome && SpotifyService.supported)
-                        const SliverToBoxAdapter(child: SpotifyHomeSection()),
                       _buildHomeIntroSliver(
                         sectionMotion: sectionMotion,
                         colorScheme: colorScheme,
@@ -1417,6 +1415,8 @@ class _HomeTabState extends ConsumerState<HomeTab>
                         )
                       else
                         ...contentSlivers(),
+                      if (_showsHome && SpotifyService.supported)
+                        const SliverToBoxAdapter(child: SpotifyHomeSection()),
                       const NavBarSliverSpacer(),
                     ],
                   ),

@@ -39,7 +39,7 @@ const context = {
 context.window = context;
 context.MornyeNative = { postMessage: (m) => sent.push(JSON.parse(m)) };
 context.dispatchEvent = () => {};
-context.fetch = () => Promise.resolve({ clone: () => ({ json: () => Promise.resolve(home) }) });
+context.fetch = () => Promise.resolve({ ok: true, status: 200, clone: () => ({ json: () => Promise.resolve(home) }) });
 vm.createContext(context);
 vm.runInContext(code, context);
 
@@ -88,6 +88,9 @@ vm.runInContext(code, context);
     { memoizedProps: { value: { getRegistry: () => registry } } } };
   context.document.getElementById = () => root;
 
+  // Playback waits for the device to join Spotify Connect.
+  await context.fetch('https://spclient.wg.spotify.com/connect-state/v1/devices/x', { method: 'PUT' });
+  await new Promise(setImmediate);
   api.play(1, 'spotify:track:new', 0);
   await new Promise((r) => setImmediate(() => setImmediate(r)));
   assert.deepStrictEqual(calls, ['play spotify:track:new']);
