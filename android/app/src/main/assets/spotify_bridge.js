@@ -9,38 +9,15 @@
   }
 
   // The player must see a desktop browser.
-  try { Object.defineProperty(navigator, 'userAgentData', { get: function () { return undefined; } }); } catch (e) {}
   try { Object.defineProperty(navigator, 'platform', { get: function () { return 'Linux x86_64'; } }); } catch (e) {}
-
-  // WebView has no Media Session: provide one and keep the player's handlers.
-  var handlers = {};
-  var position = null;
-  if (!('mediaSession' in navigator)) {
-    var stub = { metadata: null, playbackState: 'none' };
-    try { Object.defineProperty(navigator, 'mediaSession', { value: stub, configurable: true }); } catch (e) {}
-    if (!window.MediaMetadata) window.MediaMetadata = function (init) { Object.assign(this, init || {}); };
-  }
-  var session = navigator.mediaSession;
-  if (session) {
-    var setHandler = session.setActionHandler ? session.setActionHandler.bind(session) : null;
-    session.setActionHandler = function (action, fn) {
-      handlers[action] = fn;
-      if (setHandler) try { setHandler(action, fn); } catch (e) {}
-    };
-    var setPosition = session.setPositionState ? session.setPositionState.bind(session) : null;
-    session.setPositionState = function (s) {
-      position = s ? { at: Date.now(), position: s.position || 0, duration: s.duration || 0 } : null;
-      if (setPosition) try { setPosition(s); } catch (e) {}
-    };
-  }
 
   // The audio element is never attached to the document.
   var media = null;
   if (window.HTMLMediaElement) {
-    var play = HTMLMediaElement.prototype.play;
+    var start = HTMLMediaElement.prototype.play;
     HTMLMediaElement.prototype.play = function () {
       if (!this.loop && !this.muted) media = this; // skips Canvas videos
-      return play.apply(this, arguments);
+      return start.apply(this, arguments);
     };
   }
 
@@ -112,16 +89,63 @@
     return null;
   }
 
+  // ---- Track lists of albums, playlists, artists and liked songs ----
+  function trackOf(w) {
+    if (!w || typeof w !== 'object') return null;
+    var t = w.track || (w.itemV2 && w.itemV2.data) || w;
+    var d = t.data || t;
+    var uri = d.uri || t.uri || t._uri || w._uri;
+    if (typeof uri !== 'string' || uri.indexOf('spotify:track:') !== 0 || !d.name) return null;
+    var artists = (d.artists && d.artists.items) || d.artists || [];
+    var length = d.duration || d.trackDuration || {};
+    var album = d.albumOfTrack || d.album || {};
+    return {
+      uri: uri,
+      name: String(d.name),
+      subtitle: [].map.call(artists, function (a) { return (a.profile && a.profile.name) || a.name; }).filter(Boolean).join(', '),
+      image: findImage(album.coverArt || album.images, 0),
+      durationMs: length.totalMilliseconds || length.milliseconds || 0
+    };
+  }
+
+  function tracksOf(list) { return (list || []).map(trackOf).filter(Boolean); }
+
+  function collection(json) {
+    var d = json && json.data;
+    if (!d) return null;
+    var items, image = null;
+    if (d.albumUnion) {
+      var list = d.albumUnion.tracksV2 || d.albumUnion.tracks || {};
+      items = tracksOf(list.items);
+      image = findImage(d.albumUnion.coverArt, 0);
+    } else if (d.playlistV2 && d.playlistV2.content) {
+      items = tracksOf(d.playlistV2.content.items);
+    } else if (d.artistUnion && d.artistUnion.discography) {
+      items = tracksOf((d.artistUnion.discography.topTracks || {}).items);
+    } else if (d.me && d.me.library && d.me.library.tracks) {
+      items = tracksOf(d.me.library.tracks.items);
+    }
+    if (!items || !items.length) return null;
+    items.forEach(function (i) { if (!i.image) i.image = image; });
+    return items;
+  }
+
   function received(json) {
+    var tracks = collection(json);
+    if (tracks) send('collection', { path: location.pathname, tracks: tracks });
     var parsed = parse(json);
     if (parsed && parsed.shelves.length) send('shelves', parsed);
   }
 
+  var licence = 'не запрашивалась';
   if (window.fetch) {
     var fetch = window.fetch;
     window.fetch = function (input) {
       var url = typeof input === 'string' ? input : (input && input.url) || String(input);
       var result = fetch.apply(this, arguments);
+      if (url.indexOf('widevine-license') >= 0) {
+        result.then(function (res) { licence = 'HTTP ' + res.status; }, function () { licence = 'нет сети'; });
+      }
       if (url.indexOf('/pathfinder/') >= 0) {
         result.then(function (res) { return res.clone().json(); }).then(received).catch(function () {});
       }
@@ -129,102 +153,169 @@
     };
   }
 
-  // ---- Controls ----
-  function q(testId, root) { return (root || document).querySelector('[data-testid="' + testId + '"]'); }
-  function click(testId) { var b = q(testId); if (b) b.click(); return !!b; }
-  function act(action, arg) {
-    if (!handlers[action]) return false;
-    try { handlers[action](arg || { action: action }); return true; } catch (e) { return false; }
+  // ---- The player's own services, found through React ----
+  var services = null;
+  function findServices() {
+    if (services) return services;
+    var host = document.getElementById('main') || document.body;
+    if (!host) return null;
+    var nodes = [host].concat([].slice.call(host.querySelectorAll('*')));
+    for (var i = 0; i < nodes.length; i++) {
+      var key = Object.keys(nodes[i]).filter(function (k) { return k.indexOf('__reactContainer$') === 0; })[0];
+      if (!key) continue;
+      var stack = [nodes[i][key]];
+      while (stack.length) {
+        var f = stack.pop();
+        var v = f.memoizedProps && f.memoizedProps.value;
+        if (v && typeof v === 'object' && typeof v.getRegistry === 'function') {
+          var registry = v.getRegistry();
+          var named = {};
+          registry._map.forEach(function (_, k) { if (k && k.description) named[k.description] = k; });
+          var get = function (name) { return named[name] ? registry.resolve(named[name]) : null; };
+          var player = get('PlayerAPI');
+          if (!player) return null;
+          services = { player: player, get: get };
+          return services;
+        }
+        if (f.sibling) stack.push(f.sibling);
+        if (f.child) stack.push(f.child);
+      }
+    }
+    return null;
   }
-  function isPlaying() { return !!media && !media.paused && !media.ended; }
+
+  function until(test, ms) {
+    return new Promise(function (resolve, reject) {
+      var end = Date.now() + ms;
+      (function look() {
+        var value = null;
+        try { value = test(); } catch (e) {}
+        if (value) resolve(value);
+        else if (Date.now() > end) reject(new Error('timeout'));
+        else setTimeout(look, 250);
+      })();
+    });
+  }
+
+  // ---- Playback: one track at a time; Mornye owns the queue ----
+  var target = null;   // the uri Mornye asked for
+  var playing = null;  // the uri Spotify plays for it (may be a relink)
+  var attempt = 0;
+
+  function isAd(item) { return item.type === 'ad' || /^spotify:ad:/.test(item.uri || ''); }
+
+  function position(s) {
+    var at = s.positionAsOfTimestamp || 0;
+    return s.isPaused || s.isBuffering ? at : at + (Date.now() - s.timestamp) * (s.speed || 1);
+  }
+
+  function diagnose(id) {
+    var lines = [
+      'страница: ' + location.pathname,
+      'PlayerAPI: ' + (findServices() ? 'найден' : 'не найден'),
+      'аудио: ' + (media ? 'paused=' + media.paused + ' ready=' + media.readyState +
+        (media.error ? ' error=' + media.error.code : '') : 'элемента нет'),
+      'лицензия: ' + licence,
+      'браузер: ' + navigator.userAgent
+    ];
+    var done = function (drm) { send('result', { id: id, value: lines.concat('Widevine: ' + drm).join('\n') }); };
+    if (!navigator.requestMediaKeySystemAccess) return done('EME недоступен');
+    navigator.requestMediaKeySystemAccess('com.widevine.alpha', [{
+      initDataTypes: ['cenc'],
+      audioCapabilities: [{ contentType: 'audio/mp4;codecs="mp4a.40.2"' }]
+    }]).then(function () { done('есть'); }, function (e) { done(e.name); });
+  }
+
+  function play(id, uri, positionMs) {
+    if (!/^spotify:track:[A-Za-z0-9]+$/.test(uri)) return send('result', { id: id, error: 'Неверный трек' });
+    var mine = ++attempt;
+    function ok() { send('result', { id: id }); }
+    function fail(reason) {
+      if (mine !== attempt) return ok();
+      send('result', { id: id, error: reason + ' (лицензия: ' + licence + ')' });
+    }
+    until(findServices, 30000).then(function (s) {
+      if (mine !== attempt) return ok();
+      var player = s.player;
+      var state = player.getState();
+      if (uri === target && playing && state && state.item && state.item.uri === playing) {
+        if (Math.abs(position(state) - positionMs) > 2000) player.seekTo(positionMs);
+        return Promise.resolve(player.resume()).then(ok);
+      }
+      var before = state && state.item && state.item.uri;
+      target = uri;
+      playing = null;
+      try { player.setRepeat(0); player.setShuffle(false); } catch (e) {}
+      var context = { uri: uri, url: 'context://' + uri, pages: [{ items: [{ uri: uri }] }] };
+      return Promise.resolve(player.play(context, {}, positionMs ? { seekTo: positionMs } : {}))
+        .then(function () {
+          return until(function () {
+            if (mine !== attempt) return true;
+            var now = player.getState();
+            if (!now || !now.item || now.isPaused || now.isBuffering) return false;
+            if (isAd(now.item)) return true; // a free account: the track follows
+            var wanted = now.item.uri === uri || now.item.uri !== before;
+            if (wanted) playing = now.item.uri;
+            return wanted;
+          }, 25000);
+        }).then(ok);
+    }).catch(function (e) {
+      fail(services ? 'Spotify не начал воспроизведение: ' + e.message : 'Веб-плеер Spotify не загрузился');
+    });
+  }
+
+  function tick() {
+    if (!target || !services) return;
+    var s = services.player.getState();
+    if (!s || !s.item) return;
+    if (isAd(s.item)) return send('player', { uri: target, playing: !s.isPaused, positionMs: 0, durationMs: 0 });
+    if (!playing) {
+      if (s.item.uri !== target) return; // not switched yet
+      playing = s.item.uri;
+    }
+    var at = position(s), length = s.duration || 0;
+    var ended = s.item.uri !== playing || (!s.isPaused && length > 0 && length - at < 700);
+    var uri = target;
+    if (ended) {
+      target = playing = null;
+      services.player.pause();
+    }
+    send('player', { uri: uri, playing: !s.isPaused && !ended, positionMs: Math.round(at), durationMs: length, ended: ended });
+  }
+
   function go(path) {
     if (location.pathname === path) return;
     history.pushState({}, '', path);
     window.dispatchEvent(new PopStateEvent('popstate', { state: {} }));
   }
 
-  var current = null;
-  var attempt = 0;
-
-  function playUri(uri) {
-    if (!TYPES.test(uri)) return;
-    var parts = uri.split(':');
-    var path = /:collection(:tracks)?$/.test(uri) ? '/collection/tracks' : '/' + parts[1] + '/' + parts[2];
-    if (uri === current && media) {
-      if (!isPlaying() && !act('play')) media.play();
-      return;
-    }
-    var mine = ++attempt;
-    var tries = 0;
+  function browse(path) {
     go(path);
-    // The first try waits for the previous page's button to be replaced.
-    setTimeout(function press() {
-      if (mine !== attempt) return;
-      var bar = q('action-bar-row');
-      var button = bar && q('play-button', bar);
-      if (button && !button.disabled && location.pathname === path) {
-        current = uri;
-        button.click();
-      } else if (++tries < 40) {
-        setTimeout(press, 300);
-      } else {
-        send('error', 'Spotify не дал запустить это. Попробуйте другой трек.');
-      }
-    }, 600);
-  }
-
-  function seconds(text) {
-    if (!text) return 0;
-    return text.replace('-', '').split(':').reduce(function (a, b) { return a * 60 + Number(b); }, 0) || 0;
-  }
-
-  function state() {
-    var meta = session && session.metadata;
-    function text(id) { var n = q(id); return n ? n.textContent : ''; }
-    var title = (meta && meta.title) || text('context-item-info-title');
-    if (!title) return null;
-    var art = meta && meta.artwork && meta.artwork.length ? meta.artwork[meta.artwork.length - 1].src : null;
-    var img = q('cover-art-image');
-    var pos = seconds(text('playback-position'));
-    var durationText = text('playback-duration');
-    var dur = durationText.charAt(0) === '-' ? pos + seconds(durationText) : seconds(durationText);
-    if (!dur && position) {
-      dur = position.duration;
-      pos = position.position + (isPlaying() ? (Date.now() - position.at) / 1000 : 0);
-    }
-    if (!dur && media && isFinite(media.duration)) { dur = media.duration; pos = media.currentTime; }
-    return {
-      title: title,
-      artist: (meta && meta.artist) || text('context-item-info-artist') || text('context-item-info-subtitles'),
-      image: art || (img && img.src) || null,
-      playing: isPlaying(),
-      positionMs: Math.round(pos * 1000),
-      durationMs: Math.round(dur * 1000)
-    };
+    var parts = path.split('/');
+    var liked = path === '/collection/tracks';
+    if (parts[1] !== 'playlist' && !liked) return; // the page's own request answers
+    // These two page their answers; ask the service for the whole list.
+    until(findServices, 30000).then(function (s) {
+      var api = s.get(liked ? 'LibraryAPI' : 'PlaylistAPI');
+      return liked ? api.getTracks({ limit: 500, offset: 0 }) : api.getContents('spotify:playlist:' + parts[2]);
+    }).then(function (answer) {
+      var tracks = tracksOf(answer && answer.items);
+      if (tracks.length) send('collection', { path: path, tracks: tracks });
+    }).catch(function () {});
   }
 
   window.__mornye = {
     parse: parse,
-    state: state,
-    play: playUri,
-    pause: function () { attempt++; if (isPlaying() && !act('pause')) media.pause(); },
-    resume: function () {
-      if (isPlaying()) return;
-      if (!act('play') && !click('control-button-playpause') && media) media.play();
-    },
-    next: function () { if (!act('nexttrack')) click('control-button-skip-forward'); },
-    previous: function () { if (!act('previoustrack')) click('control-button-skip-back'); },
-    seek: function (ms) {
-      if (!act('seekto', { action: 'seekto', seekTime: ms / 1000 }) && media) media.currentTime = ms / 1000;
-    },
+    collection: collection,
+    tick: tick,
+    play: play,
+    diagnose: diagnose,
+    browse: browse,
+    pause: function () { attempt++; if (services) services.player.pause(); else if (media) media.pause(); },
+    seek: function (ms) { if (services && target) services.player.seekTo(ms); },
     search: function (text) { go('/search/' + encodeURIComponent(text)); },
     home: function () { go('/'); }
   };
 
-  var last = '';
-  setInterval(function () {
-    var s = state();
-    var line = JSON.stringify(s);
-    if (s && line !== last) { last = line; send('state', s); }
-  }, 1000);
+  setInterval(function () { try { tick(); } catch (e) {} }, 500);
 })();

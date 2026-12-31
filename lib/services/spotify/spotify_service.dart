@@ -1,15 +1,42 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 class SpotifyItem {
-  const SpotifyItem(this.uri, this.name, this.subtitle, this.image);
+  const SpotifyItem({
+    required this.uri,
+    required this.name,
+    required this.subtitle,
+    this.image,
+    this.durationMs = 0,
+  });
+
+  factory SpotifyItem.fromMap(Map<String, dynamic> map) => SpotifyItem(
+    uri: map['uri'] as String,
+    name: map['name'] as String,
+    subtitle: map['subtitle'] as String? ?? '',
+    image: map['image'] as String?,
+    durationMs: (map['durationMs'] as num?)?.toInt() ?? 0,
+  );
 
   final String uri;
   final String name;
   final String subtitle;
   final String? image;
+  final int durationMs;
+
+  bool get isTrack => uri.startsWith('spotify:track:');
+
+  /// The web player's page for this item.
+  String get path {
+    if (RegExp(r'collection(:tracks)?$').hasMatch(uri)) {
+      return '/collection/tracks';
+    }
+    final parts = uri.split(':');
+    return '/${parts[1]}/${parts.last}';
+  }
 }
 
 class SpotifyShelf {
@@ -17,24 +44,6 @@ class SpotifyShelf {
 
   final String title;
   final List<SpotifyItem> items;
-}
-
-class SpotifyState {
-  const SpotifyState({
-    required this.title,
-    required this.artist,
-    required this.image,
-    required this.playing,
-    required this.positionMs,
-    required this.durationMs,
-  });
-
-  final String title;
-  final String artist;
-  final String? image;
-  final bool playing;
-  final int positionMs;
-  final int durationMs;
 }
 
 /// The native Spotify Web Player (android/.../spotify).
@@ -50,33 +59,44 @@ class SpotifyService {
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 
   final loggedIn = ValueNotifier<bool>(false);
-  final state = ValueNotifier<SpotifyState?>(null);
   final home = ValueNotifier<List<SpotifyShelf>>(const []);
   final library = ValueNotifier<List<SpotifyShelf>>(const []);
   final search = ValueNotifier<List<SpotifyShelf>>(const []);
+
+  /// Track lists by web player path.
+  final collections = ValueNotifier<Map<String, List<SpotifyItem>>>(const {});
   final error = ValueNotifier<String?>(null);
 
+  final _player = StreamController<Map<String, dynamic>>.broadcast();
+  Stream<Map<String, dynamic>> get playerEvents => _player.stream;
+
   Future<void> open() async {
-    loggedIn.value = await _invoke<bool>('isLoggedIn') ?? false;
-    await _invoke<void>('open');
+    loggedIn.value = await _quiet<bool>('isLoggedIn') ?? false;
+    await _quiet<void>('open');
   }
 
-  Future<void> login() => _invoke<void>('login');
-  Future<void> logout() => _invoke<void>('logout');
-  Future<void> reload() => _invoke<void>('reload');
-  Future<void> play(String uri) => _invoke<void>('play', {'uri': uri});
-  Future<void> resume() => _invoke<void>('resume');
-  Future<void> pause() => _invoke<void>('pause');
-  Future<void> next() => _invoke<void>('next');
-  Future<void> previous() => _invoke<void>('previous');
-  Future<void> seek(int ms) => _invoke<void>('seek', {'ms': ms});
+  Future<void> login() => _quiet<void>('login');
+  Future<void> logout() => _quiet<void>('logout');
+  Future<void> reload() => _quiet<void>('reload');
+  Future<void> browse(String path) => _quiet<void>('browse', {'path': path});
+  Future<void> pause() => _quiet<void>('pause');
+  Future<void> seek(int ms) => _quiet<void>('seek', {'ms': ms});
 
   Future<void> find(String query) {
     search.value = const [];
-    return _invoke<void>('search', {'query': query});
+    return _quiet<void>('search', {'query': query});
   }
 
-  Future<T?> _invoke<T>(String method, [Map<String, Object>? arguments]) async {
+  /// Throws a [PlatformException] that says why the track did not start.
+  Future<void> play(String uri, int positionMs) => _channel.invokeMethod<void>(
+    'play',
+    {'uri': uri, 'positionMs': positionMs},
+  );
+
+  Future<String> diagnose() async =>
+      await _quiet<String>('diagnose') ?? error.value ?? 'Нет ответа';
+
+  Future<T?> _quiet<T>(String method, [Map<String, Object>? arguments]) async {
     error.value = null;
     try {
       return await _channel.invokeMethod<T>(method, arguments);
@@ -93,34 +113,32 @@ class SpotifyService {
     switch (call.method) {
       case 'login':
         loggedIn.value = data == true;
-        state.value = null;
         home.value = const [];
         library.value = const [];
         search.value = const [];
+        collections.value = const {};
       case 'error':
         error.value = data as String;
-      case 'state':
+      case 'player':
+        _player.add(data as Map<String, dynamic>);
+      case 'collection':
         final map = data as Map<String, dynamic>;
-        state.value = SpotifyState(
-          title: map['title'] as String,
-          artist: map['artist'] as String? ?? '',
-          image: map['image'] as String?,
-          playing: map['playing'] == true,
-          positionMs: (map['positionMs'] as num?)?.toInt() ?? 0,
-          durationMs: (map['durationMs'] as num?)?.toInt() ?? 0,
-        );
+        final path = map['path'] as String;
+        final tracks = [
+          for (final track in map['tracks'] as List<dynamic>)
+            SpotifyItem.fromMap(track as Map<String, dynamic>),
+        ];
+        // A later first page must not replace the whole list.
+        if (tracks.length >= (collections.value[path]?.length ?? 0)) {
+          collections.value = {...collections.value, path: tracks};
+        }
       case 'shelves':
         final map = data as Map<String, dynamic>;
         final shelves = [
           for (final shelf in map['shelves'] as List<dynamic>)
             SpotifyShelf((shelf as Map<String, dynamic>)['title'] as String, [
               for (final item in shelf['items'] as List<dynamic>)
-                SpotifyItem(
-                  (item as Map<String, dynamic>)['uri'] as String,
-                  item['name'] as String,
-                  item['subtitle'] as String? ?? '',
-                  item['image'] as String?,
-                ),
+                SpotifyItem.fromMap(item as Map<String, dynamic>),
             ]),
         ];
         switch (map['kind']) {

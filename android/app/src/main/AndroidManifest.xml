@@ -477,16 +477,12 @@
             android:authorities="${applicationId}.covers"
             android:exported="true"
             android:grantUriPermissions="false" />
-        <!-- Spotify Web Player: sign-in page and background playback. -->
+        <!-- Spotify sign-in page. -->
         <activity
             android:name=".spotify.SpotifyLoginActivity"
             android:exported="false"
             android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize|uiMode"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
-        <service
-            android:name=".spotify.SpotifyService"
-            android:exported="false"
-            android:foregroundServiceType="mediaPlayback" />
     </application>
 
     <queries>

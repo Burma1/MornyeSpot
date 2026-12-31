@@ -1,14 +1,20 @@
 // Spotify through the official Web Player in a WebView. DRM stays with Widevine.
-// Approach informed by Revera / Myspoti (GPL-3.0), see NOTICE.
+// Approach and WebView handling informed by Revera / Myspoti (GPL-3.0), see NOTICE.
 package com.zarz.mornye.spotify
 
 import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.media.AudioManager
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.View
+import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
@@ -17,49 +23,84 @@ import android.webkit.WebSettings
 import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.UserAgentMetadata
+import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import org.json.JSONObject
+import java.lang.ref.WeakReference
 
-/** Keeps running as if visible, so the page does not stall in the background. */
+/**
+ * Keeps running as if on screen: the page must not stall in the background, nor
+ * stop when the activity goes away while music plays.
+ */
 private class AwakeWebView(context: Context) : WebView(context) {
+    private var detachHeld = false
+
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(View.VISIBLE)
     }
+
+    @SuppressLint("MissingSuperCall") // held back until release()
+    override fun onDetachedFromWindow() {
+        detachHeld = true
+    }
+
+    override fun onAttachedToWindow() {
+        release()
+        super.onAttachedToWindow()
+    }
+
+    override fun destroy() {
+        release()
+        super.destroy()
+    }
+
+    private fun release() {
+        if (!detachHeld) return
+        detachHeld = false
+        super.onDetachedFromWindow()
+    }
 }
 
-data class SpotifyTrack(
-    val title: String,
-    val artist: String,
-    val image: String?,
-    val playing: Boolean,
-    val positionMs: Long,
-    val durationMs: Long,
-)
-
-@SuppressLint("StaticFieldLeak") // holds the application context only
+@SuppressLint("StaticFieldLeak") // application context; the activity is weak
 object SpotifyHost {
     private const val ORIGIN = "https://open.spotify.com"
+    private const val PREFS = "spotify_cache"
     private val main = Handler(Looper.getMainLooper())
     private var app: Context? = null
+    private var activity = WeakReference<Activity>(null)
     private var channel: MethodChannel? = null
     private var web: WebView? = null
     private var pageReady = false
     private val waiting = mutableListOf<String>()
-    private val shelves = mutableMapOf<String, String>()
-    private var lastState: String? = null
+    private val pending = mutableMapOf<Int, MethodChannel.Result>()
+    private var nextId = 0
 
-    var track: SpotifyTrack? = null
-        private set
-
-    fun attach(context: Context, messenger: BinaryMessenger) {
-        app = context.applicationContext
+    fun attach(host: Activity, messenger: BinaryMessenger) {
+        activity = WeakReference(host)
+        if (app == null) {
+            val context = host.applicationContext
+            app = context
+            val noisy = object : BroadcastReceiver() {
+                override fun onReceive(context: Context, intent: Intent) {
+                    script("pause()")
+                }
+            }
+            val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.registerReceiver(noisy, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                context.registerReceiver(noisy, filter)
+            }
+        }
         channel = MethodChannel(messenger, "com.zarz.mornye/spotify").also {
             it.setMethodCallHandler(::onCall)
         }
+        host.window.decorView.post { mount() }
     }
 
     fun loggedIn(): Boolean =
@@ -75,20 +116,32 @@ object SpotifyHost {
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 )
                 "logout" -> logout()
-                "open" -> if (loggedIn()) {
-                    ensureWeb()
-                    shelves.values.forEach { emit("shelves", it) }
-                    lastState?.let { emit("state", it) }
+                "open" -> {
+                    val cache = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                    if (loggedIn()) {
+                        listOf("home", "library").forEach { kind ->
+                            cache.getString(kind, null)?.let { emit("shelves", it) }
+                        }
+                        ensureWeb()
+                    }
                 }
-                "play" -> command("play(${JSONObject.quote(call.argument<String>("uri") ?: "")})")
+                "play" -> {
+                    val uri = JSONObject.quote(call.argument<String>("uri") ?: "")
+                    val position = (call.argument<Number>("positionMs") ?: 0).toLong()
+                    waiting.removeAll { it.startsWith("play(") }
+                    return ask(result) { id -> "play($id,$uri,$position)" }
+                }
+                "diagnose" -> return ask(result) { id -> "diagnose($id)" }
+                "pause" -> {
+                    waiting.removeAll { it.startsWith("play(") }
+                    script("pause()")
+                    // A start still on its way was called off, which is no error.
+                    pending.keys.toList().forEach { finish(it, null, null) }
+                }
+                "seek" -> script("seek(${(call.argument<Number>("ms") ?: 0).toLong()})")
+                "browse" -> command("browse(${JSONObject.quote(call.argument<String>("path") ?: "/")})")
                 "search" -> command("search(${JSONObject.quote(call.argument<String>("query") ?: "")})")
-                "resume" -> command("resume()")
-                "pause" -> pause()
-                "next" -> command("next()")
-                "previous" -> command("previous()")
-                "seek" -> command("seek(${(call.argument<Number>("ms") ?: 0).toLong()})")
                 "reload" -> {
-                    shelves.clear()
                     pageReady = false
                     ensureWeb().loadUrl(ORIGIN)
                 }
@@ -100,22 +153,38 @@ object SpotifyHost {
         }
     }
 
-    /** Runs a bridge call, after the page has loaded. */
-    fun command(js: String) {
-        if (!loggedIn()) return
-        val view = ensureWeb()
-        if (pageReady) {
-            view.evaluateJavascript("window.__mornye && window.__mornye.$js", null)
-        } else {
-            waiting.clear() // only the latest wish matters
-            waiting.add(js)
+    /** A bridge call whose answer arrives later as a "result" message. */
+    private fun ask(result: MethodChannel.Result, js: (Int) -> String) {
+        if (!loggedIn()) {
+            result.error("spotify", "Войдите в Spotify", null)
+            return
         }
+        val id = ++nextId
+        pending[id] = result
+        try {
+            command(js(id))
+        } catch (e: Exception) {
+            finish(id, e.message, null)
+            return
+        }
+        main.postDelayed({ finish(id, "Spotify не ответил за 60 секунд", null) }, 60_000)
     }
 
-    /** Pauses without loading the player for it. */
-    fun pause() {
-        waiting.clear()
-        web?.evaluateJavascript("window.__mornye && window.__mornye.pause()", null)
+    private fun finish(id: Int, error: String?, value: String?) {
+        val result = pending.remove(id) ?: return
+        if (error == null) result.success(value) else result.error("spotify", error, null)
+    }
+
+    /** Runs a bridge call on a page that already exists. */
+    private fun script(js: String) {
+        web?.evaluateJavascript("window.__mornye && window.__mornye.$js", null)
+    }
+
+    /** Runs a bridge call, loading the page first if need be. */
+    private fun command(js: String) {
+        if (!loggedIn()) return
+        ensureWeb()
+        if (pageReady) script(js) else waiting.add(js)
     }
 
     fun onLoggedIn() {
@@ -130,18 +199,53 @@ object SpotifyHost {
         CookieManager.getInstance().removeAllCookies(null)
         CookieManager.getInstance().flush()
         WebStorage.getInstance().deleteAllData()
+        app?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)?.edit()?.clear()?.apply()
         emit("login", "false")
     }
 
     private fun destroy() {
+        web?.let { (it.parent as? ViewGroup)?.removeView(it) }
         web?.destroy()
         web = null
         pageReady = false
         waiting.clear()
-        shelves.clear()
-        lastState = null
-        track = null
-        app?.let { it.stopService(Intent(it, SpotifyService::class.java)) }
+        pending.keys.toList().forEach { finish(it, "Веб-плеер остановлен", null) }
+    }
+
+    /** A WebView that is in no window plays no media: keep it in the activity's, off screen. */
+    private fun mount() {
+        val view = web ?: return
+        val root = activity.get()?.findViewById<ViewGroup>(android.R.id.content) ?: return
+        if (view.parent === root) return
+        (view.parent as? ViewGroup)?.removeView(view)
+        val density = view.resources.displayMetrics.density
+        val width = (1280 * density).toInt()
+        root.addView(view, 0, ViewGroup.LayoutParams(width, (800 * density).toInt()))
+        view.translationX = width * 2f
+        view.isFocusable = false
+        view.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+    }
+
+    private fun desktop(settings: WebSettings, context: Context) {
+        val version = Regex("Chrome/([\\d.]+)")
+            .find(WebSettings.getDefaultUserAgent(context))?.groupValues?.get(1) ?: "140.0.0.0"
+        val major = version.substringBefore('.')
+        settings.userAgentString = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 " +
+            "(KHTML, like Gecko) Chrome/$major.0.0.0 Safari/537.36"
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA)) return
+        val brands = listOf("Chromium", "Google Chrome").map {
+            UserAgentMetadata.BrandVersion.Builder()
+                .setBrand(it).setMajorVersion(major).setFullVersion(version).build()
+        }
+        WebSettingsCompat.setUserAgentMetadata(
+            settings,
+            UserAgentMetadata.Builder()
+                .setBrandVersionList(brands).setFullVersion(version)
+                .setPlatform("Linux").setPlatformVersion("6.8.0")
+                .setArchitecture("x86").setBitness(64)
+                .setMobile(false).setModel("").setWow64(false)
+                .build(),
+        )
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -153,15 +257,13 @@ object SpotifyHost {
                 WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER),
         ) { "Обновите Android System WebView" }
         val view = AwakeWebView(context)
-        view.settings.apply {
-            javaScriptEnabled = true
-            domStorageEnabled = true
-            mediaPlaybackRequiresUserGesture = false
-            useWideViewPort = true
-            val chrome = Regex("Chrome/(\\d+)")
-                .find(WebSettings.getDefaultUserAgent(context))?.groupValues?.get(1) ?: "140"
-            userAgentString = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 " +
-                "(KHTML, like Gecko) Chrome/$chrome.0.0.0 Safari/537.36"
+        view.settings.javaScriptEnabled = true
+        view.settings.domStorageEnabled = true
+        view.settings.mediaPlaybackRequiresUserGesture = false
+        view.settings.useWideViewPort = true
+        desktop(view.settings, context)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            view.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
         }
         CookieManager.getInstance().setAcceptThirdPartyCookies(view, true)
         WebViewCompat.addWebMessageListener(view, "MornyeNative", setOf(ORIGIN)) { _, message, _, isMainFrame, _ ->
@@ -188,8 +290,8 @@ object SpotifyHost {
                     pageReady = true
                     val queued = waiting.toList()
                     waiting.clear()
-                    queued.forEach(::command)
-                }, 1500)
+                    queued.forEach { script(it) }
+                }, 1000)
             }
 
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
@@ -198,17 +300,15 @@ object SpotifyHost {
                 return true
             }
         }
-        // Never on screen: give it a desktop-sized page to lay out.
         val density = context.resources.displayMetrics.density
-        val width = (1280 * density).toInt()
-        val height = (800 * density).toInt()
         view.measure(
-            View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
-            View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec((1280 * density).toInt(), View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec((800 * density).toInt(), View.MeasureSpec.EXACTLY),
         )
-        view.layout(0, 0, width, height)
-        view.loadUrl(ORIGIN)
+        view.layout(0, 0, view.measuredWidth, view.measuredHeight)
         web = view
+        mount()
+        view.loadUrl(ORIGIN)
         return view
     }
 
@@ -216,27 +316,25 @@ object SpotifyHost {
         try {
             val message = JSONObject(raw)
             when (message.getString("type")) {
+                "result" -> {
+                    val data = message.getJSONObject("data")
+                    finish(
+                        data.getInt("id"),
+                        if (data.has("error")) data.getString("error") else null,
+                        if (data.has("value")) data.getString("value") else null,
+                    )
+                }
                 "shelves" -> {
                     val data = message.getJSONObject("data")
-                    val text = data.toString()
-                    if (data.getString("kind") != "search") shelves[data.getString("kind")] = text
-                    emit("shelves", text)
+                    val kind = data.getString("kind")
+                    if (kind != "search") {
+                        app?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                            ?.edit()?.putString(kind, data.toString())?.apply()
+                    }
+                    emit("shelves", data.toString())
                 }
-                "state" -> {
-                    val data = message.getJSONObject("data")
-                    lastState = data.toString()
-                    track = SpotifyTrack(
-                        data.getString("title"),
-                        data.optString("artist"),
-                        data.optString("image").takeIf { it.startsWith("https://") },
-                        data.getBoolean("playing"),
-                        data.optLong("positionMs"),
-                        data.optLong("durationMs"),
-                    )
-                    emit("state", data.toString())
-                    app?.let { SpotifyService.update(it) }
-                }
-                "error" -> emit("error", JSONObject.quote(message.getString("data")))
+                "collection" -> emit("collection", message.getJSONObject("data").toString())
+                "player" -> emit("player", message.getJSONObject("data").toString())
             }
         } catch (_: org.json.JSONException) {
             // A message the bridge did not write.

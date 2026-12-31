@@ -5,7 +5,6 @@ const vm = require('vm');
 const code = fs.readFileSync(__dirname + '/../android/app/src/main/assets/spotify_bridge.js', 'utf8');
 
 const sent = [], timers = [], clicks = [];
-let tick;
 const nodes = {};
 const button = (name) => ({ disabled: false, click: () => clicks.push(name) });
 class Media {
@@ -35,7 +34,7 @@ const context = {
   HTMLMediaElement: Media,
   document: { querySelector: (s) => nodes[s.match(/"(.+)"/)[1]] || null },
   setTimeout: (f) => timers.push(f),
-  setInterval: (f) => { tick = f; },
+  setInterval: () => {},
 };
 context.window = context;
 context.MornyeNative = { postMessage: (m) => sent.push(JSON.parse(m)) };
@@ -61,37 +60,50 @@ vm.runInContext(code, context);
   assert.strictEqual(search.shelves[0].items[0].uri, 'spotify:track:t1');
   assert.strictEqual(api.parse({ data: { me: {} } }), null);
 
-  // Play: navigates, then presses the page's button.
-  nodes['action-bar-row'] = {};
-  nodes['play-button'] = button('play');
-  nodes['action-bar-row'].querySelector = () => nodes['play-button'];
-  api.play('spotify:album:def');
-  assert.strictEqual(location.pathname, '/album/def');
-  timers.shift()();
-  assert.deepStrictEqual(clicks, ['play']);
+  // Album pages become track lists.
+  const album = api.collection({ data: { albumUnion: {
+    coverArt: { sources: [{ url: 'https://i.scdn.co/c' }] },
+    tracksV2: { items: [{ track: { uri: 'spotify:track:t2', name: 'Two',
+      duration: { totalMilliseconds: 9000 }, artists: { items: [{ profile: { name: 'B' } }] } } }] },
+  } } });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(album)), [{ uri: 'spotify:track:t2', name: 'Two',
+    subtitle: 'B', image: 'https://i.scdn.co/c', durationMs: 9000 }]);
 
-  // Unknown URIs are ignored.
-  api.play("spotify:album:');alert(1)//");
-  assert.strictEqual(location.pathname, '/album/def');
+  // Playback goes through the player's own service, found through React.
+  const calls = [];
+  let state = { item: { uri: 'spotify:track:old' }, isPaused: true };
+  const player = {
+    getState: () => state,
+    setRepeat() {}, setShuffle() {}, seekTo: (ms) => calls.push('seek' + ms),
+    pause: () => { calls.push('pause'); state.isPaused = true; },
+    resume: () => calls.push('resume'),
+    play: (context, origin, options) => {
+      calls.push('play ' + context.pages[0].items[0].uri);
+      state = { item: { uri: context.uri }, isPaused: false, duration: 10000,
+        positionAsOfTimestamp: 1000, timestamp: Date.now(), speed: 1 };
+    },
+  };
+  const registry = { _map: new Map([[{ description: 'PlayerAPI' }, 1]]), resolve: () => player };
+  const root = { querySelectorAll: () => [], '__reactContainer$x':
+    { memoizedProps: { value: { getRegistry: () => registry } } } };
+  context.document.getElementById = () => root;
 
-  // Controls go to the player's Media Session handlers.
-  const got = [];
-  for (const name of ['pause', 'play', 'nexttrack', 'previoustrack', 'seekto']) {
-    context.navigator.mediaSession.setActionHandler(name, (a) => got.push(name + (a.seekTime ?? '')));
-  }
-  const media = new Media();
-  media.play();
-  api.pause(); api.next(); api.previous(); api.seek(4000);
-  media.pause();
-  api.resume();
-  assert.deepStrictEqual(got, ['pause', 'nexttrack', 'previoustrack', 'seekto4', 'play']);
+  api.play(1, 'spotify:track:new', 0);
+  await new Promise((r) => setImmediate(() => setImmediate(r)));
+  assert.deepStrictEqual(calls, ['play spotify:track:new']);
+  assert.deepStrictEqual(sent.filter((m) => m.type === 'result').pop().data, { id: 1 });
 
-  context.navigator.mediaSession.metadata = { title: 'Song', artist: 'A', artwork: [] };
-  nodes['playback-position'] = { textContent: '1:05' };
-  nodes['playback-duration'] = { textContent: '-2:00' };
-  tick();
-  const state = sent.find((m) => m.type === 'state').data;
-  assert.strictEqual(state.positionMs, 65000);
-  assert.strictEqual(state.durationMs, 185000);
+  // The end of the track is reported once, and Spotify does not go on by itself.
+  state.positionAsOfTimestamp = 9800;
+  state.timestamp = Date.now();
+  api.tick();
+  api.tick();
+  const ended = sent.filter((m) => m.type === 'player' && m.data.ended);
+  assert.strictEqual(ended.length, 1);
+  assert.strictEqual(calls.pop(), 'pause');
+
+  api.play(2, "spotify:track:');x", 0);
+  assert.ok(sent.filter((m) => m.type === 'result').pop().data.error);
   console.log('spotify bridge: ok');
+  process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });

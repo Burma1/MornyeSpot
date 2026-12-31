@@ -5,6 +5,7 @@ import 'package:audio_service/audio_service.dart';
 import 'package:audio_session/audio_session.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:mornye/services/spotify/spotify_deck.dart';
 import 'package:mornye/l10n/supported_locales.dart';
 import 'package:mornye/models/settings.dart';
 import 'package:mornye/services/alsa_output_devices.dart';
@@ -300,10 +301,13 @@ class PlaybackDependencies {
     }
     final shared = AudioplayersPlaybackDeck(playerId: playerId);
     if (!isDesktopPlatform && defaultTargetPlatform == TargetPlatform.android) {
-      return Media3EngineDeck(
-        audioplayers: shared,
-        createMedia3: () =>
-            Media3PlaybackDeck(playerId: '$playerId-media3-${_media3Decks++}'),
+      return SpotifyRoutingDeck(
+        Media3EngineDeck(
+          audioplayers: shared,
+          createMedia3: () => Media3PlaybackDeck(
+            playerId: '$playerId-media3-${_media3Decks++}',
+          ),
+        ),
       );
     }
     if (!isDesktopPlatform || defaultTargetPlatform != TargetPlatform.macOS) {

@@ -128,6 +128,11 @@ class _MusicGapless {
     try {
       if (index < 0 || nextIndex < 0 || nextIndex == index) return;
       final next = handler._media[nextIndex];
+      // One Web Player holds one song: nothing to prepare.
+      if (next.source.startsWith('spotify:') ||
+          handler._media[index].source.startsWith('spotify:')) {
+        return;
+      }
       // A prepared song plays at the current one's speed and pitch; one
       // keeping others loads after the ordinary transition, at its own.
       if (!handler._sameTempo(handler._media[index], next)) return;

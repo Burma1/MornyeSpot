@@ -14,6 +14,7 @@ import 'package:flutter/foundation.dart'
         visibleForTesting;
 import 'package:flutter/widgets.dart'
     show AppLifecycleState, WidgetsBinding, WidgetsBindingObserver;
+import 'package:mornye/services/spotify/spotify_deck.dart';
 import 'package:mornye/services/playback_notification.dart';
 import 'package:audio_session/audio_session.dart'
     show
@@ -122,7 +123,8 @@ void _rememberSourceFormat(
   String path,
   PlayableMedia media,
 ) {
-  final engine = deck is ClipPlaybackDeck ? deck.inner : deck;
+  var engine = deck is ClipPlaybackDeck ? deck.inner : deck;
+  if (engine is SpotifyRoutingDeck) engine = engine.activeDeck;
   if (engine is Media3EngineDeck) {
     engine.rememberSourceFormat(
       path,
@@ -1629,6 +1631,14 @@ class MusicPlayerHandler extends BaseAudioHandler
         await session.configure(const AudioSessionConfiguration.music());
       }
       if (generation != _playRequestGeneration || _disposed) return false;
+      // The WebView takes audio focus for Spotify itself; holding it here too
+      // would interrupt that playback.
+      if (_index >= 0 &&
+          _index < _media.length &&
+          _media[_index].source.startsWith('spotify:')) {
+        await session.setActive(false);
+        return generation == _playRequestGeneration && !_disposed;
+      }
       // During a transient loss audio_session still holds the old request.
       // An explicit Play before focus returns must ask Android again.
       if (_androidFocusSuspended) {
@@ -2077,6 +2087,7 @@ class MusicPlayerHandler extends BaseAudioHandler
     String? cacheKey,
     String? displayName,
   }) async {
+    if (path.startsWith('spotify:')) return 1;
     final normalized = await _normalizationVolumeFor(
       path,
       cacheKey: cacheKey,
@@ -2163,7 +2174,13 @@ class MusicPlayerHandler extends BaseAudioHandler
     );
   }
 
-  PlaybackDeck get _activeDeck => switch (_player) {
+  PlaybackDeck get _activeDeck {
+    // The Spotify router wraps the engine switch: look through both.
+    final deck = _outerActiveDeck;
+    return deck is SwitchingPlaybackDeck ? deck.activeDeck : deck;
+  }
+
+  PlaybackDeck get _outerActiveDeck => switch (_player) {
     ClipPlaybackDeck(inner: SwitchingPlaybackDeck(:final activeDeck)) =>
       activeDeck,
     ClipPlaybackDeck(:final inner) => inner,
@@ -2226,6 +2243,7 @@ class MusicPlayerHandler extends BaseAudioHandler
   }
 
   Future<String?> _resolveSource(PlayableMedia media) async {
+    if (media.source.startsWith('spotify:')) return media.source;
     // A CUE track resolves through its audio file ([_cueAudio]).
     if (isCueVirtualPath(media.source) ||
         _dependencies.sourceDeletionEvents.isDeleting(media.source)) {
@@ -3930,6 +3948,7 @@ class MusicPlayerHandler extends BaseAudioHandler
   }
 
   Future<void> _loadNetworkMetadata(PlayableMedia media, int generation) async {
+    if (media.source.startsWith('spotify:')) return;
     try {
       final metadata = await _dependencies.readNetworkMetadata(media.source);
       if (!_isCurrentPlayRequest(generation, media)) return;
