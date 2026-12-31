@@ -158,6 +158,16 @@ class TrackListTile extends ConsumerWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           PreviewButton(track: track),
+          // A tap streams these, so downloading has its own button.
+          if (spotifyStreamUri(track) != null && !isQueued && !isInHistory)
+            IconButton(
+              tooltip: 'Скачать',
+              icon: const Icon(Icons.download_outlined),
+              onPressed: () => LiftedCover.opening(
+                context,
+                () => onDownload(forceQualityPicker: false),
+              ),
+            ),
           TrackCollectionQuickActions(
             track: track,
             hasLocalPlaybackCandidate: hasLocalPlaybackCandidate,

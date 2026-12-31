@@ -40,6 +40,15 @@ import java.lang.ref.WeakReference
 private class AwakeWebView(context: Context) : WebView(context) {
     private var detachHeld = false
 
+    // As Revera: Chromium is told the page is on screen whatever its window does.
+    override fun getVisibility(): Int = View.VISIBLE
+
+    override fun getWindowVisibility(): Int = View.VISIBLE
+
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, View.VISIBLE)
+    }
+
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(View.VISIBLE)
     }
@@ -101,6 +110,15 @@ object SpotifyHost {
             it.setMethodCallHandler(::onCall)
         }
         host.window.decorView.post { mount() }
+    }
+
+    /** The activity is going away: take the page out of its window so it lives on. */
+    fun detach(host: Activity) {
+        val view = web ?: return
+        val root = host.findViewById<ViewGroup>(android.R.id.content) ?: return
+        if (view.parent !== root) return
+        root.removeView(view)
+        log("activity destroyed, web player kept")
     }
 
     fun loggedIn(): Boolean =

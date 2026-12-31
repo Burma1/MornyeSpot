@@ -330,6 +330,12 @@
       if (s.item.uri !== target) return; // not switched yet
       playing = s.item.uri;
     }
+    // Android can pause the audio element while the player still says it plays.
+    if (!s.isPaused && !s.isBuffering && media && media.paused && !media.ended) {
+      log('audio element paused while playing, starting it again');
+      var again = media.play();
+      if (again) again.catch(function (e) { log('audio restart refused: ' + e.name); });
+    }
     var at = position(s), length = s.duration || 0;
     var ended = s.item.uri !== playing || (!s.isPaused && length > 0 && length - at < 700);
     var uri = target;

@@ -4,7 +4,9 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:mornye/providers/extension_provider.dart';
 import 'package:mornye/providers/music_player_provider.dart';
+import 'package:mornye/screens/extension_collection_screens.dart';
 import 'package:mornye/services/playable_media.dart';
 import 'package:mornye/services/spotify/spotify_service.dart';
 
@@ -31,11 +33,48 @@ void playSpotify(WidgetRef ref, List<SpotifyItem> tracks, [int index = 0]) {
 void openSpotifyItem(BuildContext context, WidgetRef ref, SpotifyItem item) {
   if (item.isTrack) {
     playSpotify(ref, [item]);
-  } else {
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(builder: (_) => SpotifyCollectionScreen(item)),
-    );
+    return;
   }
+  Navigator.of(context).push(
+    MaterialPageRoute<void>(builder: (_) => _collectionPage(ref, item)),
+  );
+}
+
+/// The same pages Search opens, when the Spotify extension can fill them.
+/// Liked songs, and a missing extension, use the Web Player's own list.
+Widget _collectionPage(WidgetRef ref, SpotifyItem item) {
+  const extensionId = 'spotify-web';
+  final installed = ref
+      .read(extensionProvider)
+      .extensions
+      .any((e) => e.id == extensionId && e.enabled);
+  final parts = item.uri.split(':');
+  if (installed && parts.length == 3) {
+    switch (parts[1]) {
+      case 'album':
+        return ExtensionAlbumScreen(
+          extensionId: extensionId,
+          albumId: parts[2],
+          albumName: item.name,
+          coverUrl: item.image,
+        );
+      case 'playlist':
+        return ExtensionPlaylistScreen(
+          extensionId: extensionId,
+          playlistId: parts[2],
+          playlistName: item.name,
+          coverUrl: item.image,
+        );
+      case 'artist':
+        return ExtensionArtistScreen(
+          extensionId: extensionId,
+          artistId: parts[2],
+          artistName: item.name,
+          coverUrl: item.image,
+        );
+    }
+  }
+  return SpotifyCollectionScreen(item);
 }
 
 double _bottomSpace(BuildContext context) =>
@@ -79,8 +118,8 @@ class _SpotifyHomeSectionState extends State<SpotifyHomeSection> {
               ),
               trailing: loggedIn
                   ? IconButton.filledTonal(
-                      tooltip: 'Поиск и медиатека Spotify',
-                      icon: const Icon(Icons.search),
+                      tooltip: 'Медиатека Spotify',
+                      icon: const Icon(Icons.library_music_outlined),
                       onPressed: () => Navigator.of(context).push(
                         MaterialPageRoute<void>(
                           builder: (_) => const SpotifyScreen(),
@@ -290,7 +329,7 @@ class _SpotifyCollectionScreenState
   }
 }
 
-/// Search and Library.
+/// The library; searching is the Search tab's job.
 class SpotifyScreen extends ConsumerStatefulWidget {
   const SpotifyScreen({super.key});
 
@@ -325,10 +364,8 @@ class _SpotifyScreenState extends ConsumerState<SpotifyScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return DefaultTabController(
-      length: 2,
-      child: Scaffold(
-        appBar: AppBar(
+    return Scaffold(
+      appBar: AppBar(
           title: const Text('Spotify'),
           actions: [
             IconButton(
@@ -350,39 +387,8 @@ class _SpotifyScreenState extends ConsumerState<SpotifyScreen> {
               },
             ),
           ],
-          bottom: const TabBar(
-            tabs: [Tab(text: 'Поиск'), Tab(text: 'Медиатека')],
-          ),
         ),
-        body: TabBarView(
-          children: [
-            Column(
-              children: [
-                Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: TextField(
-                    textInputAction: TextInputAction.search,
-                    decoration: const InputDecoration(
-                      prefixIcon: Icon(Icons.search),
-                      hintText: 'Что послушать?',
-                    ),
-                    onSubmitted: (value) {
-                      if (value.trim().isNotEmpty) _spotify.find(value.trim());
-                    },
-                  ),
-                ),
-                Expanded(
-                  child: ValueListenableBuilder<List<SpotifyShelf>>(
-                    valueListenable: _spotify.search,
-                    builder: (context, shelves, _) => ListView(
-                      padding: EdgeInsets.only(bottom: _bottomSpace(context)),
-                      children: [for (final shelf in shelves) _Shelf(shelf)],
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            ValueListenableBuilder<List<SpotifyShelf>>(
+        body: ValueListenableBuilder<List<SpotifyShelf>>(
               valueListenable: _spotify.library,
               builder: (context, shelves, _) {
                 final items = [for (final shelf in shelves) ...shelf.items];
@@ -405,9 +411,6 @@ class _SpotifyScreenState extends ConsumerState<SpotifyScreen> {
                 );
               },
             ),
-          ],
-        ),
-      ),
     );
   }
 }

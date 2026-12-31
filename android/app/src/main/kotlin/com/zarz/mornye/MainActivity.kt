@@ -672,6 +672,7 @@ open class MainActivity: DiscordRpcActivity() {
         // service. Activity recreation must not shut it down (or wait for its
         // active scans/downloads on the UI thread).
         detachProgressStreams()
+        com.zarz.mornye.spotify.SpotifyHost.detach(this)
         super.onDestroy()
     }
 

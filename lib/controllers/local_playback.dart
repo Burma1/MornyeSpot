@@ -1,3 +1,5 @@
+import 'package:mornye/screens/spotify/spotify_views.dart';
+import 'package:mornye/services/spotify/spotify_service.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mornye/models/track.dart';
@@ -18,7 +20,58 @@ import 'package:mornye/widgets/app_snack_bar.dart';
 /// user), so callers can skip enqueueing a download; returns false when no
 /// local copy is available. A history entry whose file is surely gone is
 /// pruned as a side effect.
+/// The Spotify URI [track] can be streamed by, if signed in.
+String? spotifyStreamUri(Track track) {
+  if (!SpotifyService.supported || !SpotifyService.instance.loggedIn.value) {
+    return null;
+  }
+  if (track.id.startsWith('spotify:track:')) return track.id;
+  final bare = RegExp(r'^[A-Za-z0-9]{22}$').hasMatch(track.id);
+  return bare && (track.source?.startsWith('spotify') ?? false)
+      ? 'spotify:track:${track.id}'
+      : null;
+}
+
+/// Plays the local copy of [track], or else streams it from Spotify.
 Future<bool> playLocalIfAvailable(
+  BuildContext context,
+  WidgetRef ref,
+  Track track, {
+  List<Track>? queue,
+  int queueIndex = 0,
+}) async {
+  final local = await _playLocalCopy(
+    context,
+    ref,
+    track,
+    queue: queue,
+    queueIndex: queueIndex,
+  );
+  if (local || spotifyStreamUri(track) == null) return local;
+  final list = queue != null && queue.any((t) => t.id == track.id)
+      ? queue
+      : [track];
+  final items = <SpotifyItem>[];
+  var index = 0;
+  for (final entry in list) {
+    final uri = spotifyStreamUri(entry);
+    if (uri == null) continue;
+    if (entry.id == track.id) index = items.length;
+    items.add(
+      SpotifyItem(
+        uri: uri,
+        name: entry.name,
+        subtitle: entry.artistName,
+        image: entry.coverUrl,
+        durationMs: entry.duration * 1000,
+      ),
+    );
+  }
+  playSpotify(ref, items, index);
+  return true;
+}
+
+Future<bool> _playLocalCopy(
   BuildContext context,
   WidgetRef ref,
   Track track, {
