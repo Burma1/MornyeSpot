@@ -351,11 +351,54 @@ object SpotifyHost {
                     emit("shelves", data.toString())
                 }
                 "collection" -> emit("collection", message.getJSONObject("data").toString())
+                "relay" -> relay(message.getJSONObject("data"))
                 "log" -> log(message.getString("data"))
                 "player" -> emit("player", message.getJSONObject("data").toString())
             }
         } catch (_: org.json.JSONException) {
             // A message the bridge did not write.
+        }
+    }
+
+    private val network = java.util.concurrent.Executors.newFixedThreadPool(4)
+
+    /** Sends a playback request of the page without the WebView's X-Requested-With. */
+    private fun relay(data: JSONObject) {
+        val view = web ?: return
+        val id = data.getInt("id")
+        val agent = view.settings.userAgentString
+        network.execute {
+            var reply = "$id,0"
+            try {
+                val url = java.net.URL(data.getString("url"))
+                require(url.protocol == "https" && url.host.endsWith(".spotify.com"))
+                val connection = url.openConnection() as java.net.HttpURLConnection
+                connection.requestMethod = data.getString("method")
+                connection.connectTimeout = 10_000
+                connection.readTimeout = 10_000
+                connection.instanceFollowRedirects = false
+                connection.setRequestProperty("User-Agent", agent)
+                connection.setRequestProperty("Origin", ORIGIN)
+                connection.setRequestProperty("Referer", "$ORIGIN/")
+                CookieManager.getInstance().getCookie(url.toString())
+                    ?.let { connection.setRequestProperty("Cookie", it) }
+                val headers = data.getJSONObject("headers")
+                headers.keys().forEach { connection.setRequestProperty(it, headers.getString(it)) }
+                val body = android.util.Base64.decode(data.getString("body"), android.util.Base64.DEFAULT)
+                if (body.isNotEmpty()) {
+                    connection.doOutput = true
+                    connection.outputStream.use { it.write(body) }
+                }
+                val status = connection.responseCode
+                val stream = if (status >= 400) connection.errorStream else connection.inputStream
+                val answer = stream?.use { it.readBytes() } ?: ByteArray(0)
+                val type = JSONObject().put("content-type", connection.contentType ?: "application/json")
+                val encoded = android.util.Base64.encodeToString(answer, android.util.Base64.NO_WRAP)
+                reply = "$id,$status,$type,${JSONObject.quote(encoded)}"
+            } catch (e: Exception) {
+                log("relay failed: ${e.javaClass.simpleName}: ${e.message}")
+            }
+            main.post { if (web === view) script("relayed($reply)") }
         }
     }
 

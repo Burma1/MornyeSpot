@@ -37,6 +37,7 @@ const context = {
   setInterval: () => {},
 };
 context.window = context;
+Object.assign(context, { Request, Response, btoa, atob });
 context.MornyeNative = { postMessage: (m) => sent.push(JSON.parse(m)) };
 context.dispatchEvent = () => {};
 context.fetch = () => Promise.resolve({ ok: true, status: 200, clone: () => ({ json: () => Promise.resolve(home) }) });
@@ -89,7 +90,12 @@ vm.runInContext(code, context);
   context.document.getElementById = () => root;
 
   // Playback waits for the device to join Spotify Connect.
-  await context.fetch('https://spclient.wg.spotify.com/connect-state/v1/devices/x', { method: 'PUT' });
+  const join = context.fetch('https://spclient.wg.spotify.com/connect-state/v1/devices/x', { method: 'PUT', body: 'hi' });
+  await new Promise(setImmediate);
+  const relayed = sent.find((m) => m.type === 'relay').data;
+  assert.deepStrictEqual([relayed.method, relayed.body], ['PUT', 'aGk=']);
+  context.__mornye.relayed(relayed.id, 200, {}, '');
+  await join;
   await new Promise(setImmediate);
   api.play(1, 'spotify:track:new', 0);
   await new Promise((r) => setImmediate(() => setImmediate(r)));

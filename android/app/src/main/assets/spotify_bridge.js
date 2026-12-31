@@ -141,11 +141,43 @@
   }
 
   var licence = 'не запрашивалась';
+  // Connect commands carrying the WebView's X-Requested-With are answered 200 but
+  // never delivered, so the app sends them itself (Revera's ControlRelay).
+  var RELAY = /^https:\/\/[a-z0-9.-]+\.spotify\.com\/(connect-state|track-playback)\//;
+  var relays = {}, relayId = 0;
+
+  function relay(input, init) {
+    var req = new Request(input, init);
+    return req.arrayBuffer().then(function (buffer) {
+      var bytes = new Uint8Array(buffer), text = '';
+      for (var i = 0; i < bytes.length; i++) text += String.fromCharCode(bytes[i]);
+      var headers = {};
+      req.headers.forEach(function (v, k) { headers[k] = v; });
+      return new Promise(function (resolve, reject) {
+        var id = ++relayId;
+        relays[id] = { resolve: resolve, reject: reject };
+        send('relay', { id: id, url: req.url, method: req.method, headers: headers, body: btoa(text) });
+        setTimeout(function () { relayed(id, 0); }, 20000);
+      });
+    });
+  }
+
+  function relayed(id, status, headers, body) {
+    var waiting = relays[id];
+    if (!waiting) return;
+    delete relays[id];
+    if (!status) return waiting.reject(new TypeError('Failed to fetch'));
+    var raw = atob(body || ''), bytes = new Uint8Array(raw.length);
+    for (var i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+    var empty = status === 204 || status === 205 || status === 304;
+    waiting.resolve(new Response(empty ? null : bytes, { status: status, headers: headers }));
+  }
+
   if (window.fetch) {
     var fetch = window.fetch;
     window.fetch = function (input) {
       var url = typeof input === 'string' ? input : (input && input.url) || String(input);
-      var result = fetch.apply(this, arguments);
+      var result = RELAY.test(url) ? relay(input, arguments[1]) : fetch.apply(this, arguments);
       if (url.indexOf('widevine-license') >= 0) {
         result.then(function (res) { licence = 'HTTP ' + res.status; }, function () { licence = 'нет сети'; });
       }
@@ -330,6 +362,7 @@
   }
 
   window.__mornye = {
+    relayed: relayed,
     parse: parse,
     collection: collection,
     tick: tick,
