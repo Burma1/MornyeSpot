@@ -151,6 +151,7 @@ object SpotifyHost {
                 }
                 "diagnose" -> return ask(result) { id -> "diagnose($id)" }
                 "pause" -> {
+                    lastPlayer = null
                     waiting.removeAll { it.startsWith("play(") }
                     script("pause()")
                     // A start still on its way was called off, which is no error.
@@ -220,6 +221,30 @@ object SpotifyHost {
         WebStorage.getInstance().deleteAllData()
         app?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)?.edit()?.clear()?.apply()
         emit("login", "false")
+    }
+
+    private var lastPlayer: JSONObject? = null
+    private var recoveredAt = 0L
+
+    /** Starts the song again in a new page if the old one's process was killed while it played. */
+    private fun recover(crashed: Boolean) {
+        val state = lastPlayer
+        destroy()
+        log("web player process gone, crashed=$crashed, playing=${state?.optBoolean("playing")}")
+        val now = android.os.SystemClock.elapsedRealtime()
+        // Once in half a minute: a page that keeps dying must not loop.
+        if (state?.optBoolean("playing") != true || (recoveredAt != 0L && now - recoveredAt < 30_000)) {
+            emit("error", JSONObject.quote("Веб-плеер перезапущен. Повторите действие."))
+            return
+        }
+        recoveredAt = now
+        main.postDelayed({
+            try {
+                command("play(0,${JSONObject.quote(state.getString("uri"))},${state.optLong("positionMs")})")
+            } catch (e: Exception) {
+                log("recovery failed: ${e.message}")
+            }
+        }, 500)
     }
 
     private fun destroy() {
@@ -330,8 +355,7 @@ object SpotifyHost {
             }
 
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-                destroy()
-                emit("error", JSONObject.quote("Веб-плеер перезапущен. Повторите действие."))
+                if (web === view) recover(detail.didCrash())
                 return true
             }
         }
@@ -371,7 +395,11 @@ object SpotifyHost {
                 "collection" -> emit("collection", message.getJSONObject("data").toString())
                 "relay" -> relay(message.getJSONObject("data"))
                 "log" -> log(message.getString("data"))
-                "player" -> emit("player", message.getJSONObject("data").toString())
+                "player" -> {
+                    val state = message.getJSONObject("data")
+                    lastPlayer = state
+                    emit("player", state.toString())
+                }
             }
         } catch (_: org.json.JSONException) {
             // A message the bridge did not write.
