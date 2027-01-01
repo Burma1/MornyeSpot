@@ -313,10 +313,9 @@ class PlaylistPickerSummaryRequest {
 /// The Spotify ID of [track], if it has one.
 String? spotifyTrackId(Track track) {
   if (track.id.startsWith('spotify:track:')) return track.id.substring(14);
-  final bare = RegExp(r'^[A-Za-z0-9]{22}$').hasMatch(track.id);
-  return bare && (track.source?.startsWith('spotify') ?? false)
-      ? track.id
-      : null;
+  final id = track.id.replaceFirst('spotify:', '');
+  final bare = RegExp(r'^[A-Za-z0-9]{22}$').hasMatch(id);
+  return bare && (track.source?.startsWith('spotify') ?? false) ? id : null;
 }
 
 /// Everything two likes of one song may share.

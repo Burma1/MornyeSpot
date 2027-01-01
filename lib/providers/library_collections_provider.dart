@@ -129,7 +129,10 @@ class LibraryCollectionsNotifier extends Notifier<LibraryCollectionsState> {
       try {
         if (!ref.mounted) return;
         final loaded = await hydrateLibraryCollectionsSnapshot(snapshot);
-        if (ref.mounted) state = loaded;
+        // A reload keeps Spotify's likes, which are read separately.
+        if (ref.mounted) {
+          state = loaded.copyWith(spotifyLoved: state.spotifyLoved);
+        }
       } finally {
         await cleanupCollectionRows(
           nativeRowsPath: snapshot.nativeRowsPath,

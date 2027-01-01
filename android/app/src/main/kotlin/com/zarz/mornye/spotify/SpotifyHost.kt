@@ -150,7 +150,12 @@ object SpotifyHost {
                     val uri = JSONObject.quote(call.argument<String>("uri") ?: "")
                     val position = (call.argument<Number>("positionMs") ?: 0).toLong()
                     waiting.removeAll { it.startsWith("play(") }
-                    return ask(result) { id -> "play($id,$uri,$position)" }
+                    // An earlier song still waiting for its new page is called off.
+                    retries.keys.toList().forEach { finish(it, null, null) }
+                    return ask(result) { id ->
+                        retries[id] = "play($id,$uri,$position,true)"
+                        "play($id,$uri,$position)"
+                    }
                 }
                 "like" -> {
                     val uri = JSONObject.quote(call.argument<String>("uri") ?: "")
@@ -198,7 +203,23 @@ object SpotifyHost {
         main.postDelayed({ finish(id, "Spotify не ответил за 60 секунд", null) }, 60_000)
     }
 
+    /** The same play again, per request, should the page stall on it. */
+    private val retries = HashMap<Int, String>()
+
+    /** Loads a new page for a stalled song, once. */
+    private fun retryStalled(id: Int, error: String?): Boolean {
+        if (error?.contains("stalled") != true) return false
+        val js = retries.remove(id) ?: return false
+        val view = web ?: return false
+        log("request $id stalled, reloading the web player")
+        pageReady = false
+        waiting.add(js)
+        view.loadUrl(ORIGIN)
+        return true
+    }
+
     private fun finish(id: Int, error: String?, value: String?) {
+        retries.remove(id)
         val result = pending.remove(id) ?: return
         log("request $id: ${error ?: "ok"}")
         if (error == null) result.success(value) else result.error("spotify", error, null)
@@ -394,11 +415,11 @@ object SpotifyHost {
             when (message.getString("type")) {
                 "result" -> {
                     val data = message.getJSONObject("data")
-                    finish(
-                        data.getInt("id"),
-                        if (data.has("error")) data.getString("error") else null,
-                        if (data.has("value")) data.getString("value") else null,
-                    )
+                    val id = data.getInt("id")
+                    val error = if (data.has("error")) data.getString("error") else null
+                    if (!retryStalled(id, error)) {
+                        finish(id, error, if (data.has("value")) data.getString("value") else null)
+                    }
                 }
                 "shelves" -> {
                     val data = message.getJSONObject("data")

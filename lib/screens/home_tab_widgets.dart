@@ -647,6 +647,15 @@ class _TrackItemWithStatus extends ConsumerWidget {
                     ),
                   ),
                   PreviewButton(track: track),
+                  if (spotifyStreamUri(track) != null && !isQueued && !isInHistory)
+                    IconButton(
+                      tooltip: context.l10n.dialogDownload,
+                      icon: const Icon(Icons.download_outlined),
+                      onPressed: () => LiftedCover.opening(
+                        context,
+                        () => onDownload(forceQualityPicker: false),
+                      ),
+                    ),
                   TrackCollectionQuickActions(
                     track: track,
                     hasLocalPlaybackCandidate: isInHistory || isInLocalLibrary,
@@ -815,6 +824,15 @@ class _TrackItemWithStatus extends ConsumerWidget {
               ),
               SizedBox(width: context.tokens.gapSm),
             ],
+            if (spotifyStreamUri(track) != null && !isQueued && !isInHistory)
+              IconButton(
+                tooltip: context.l10n.dialogDownload,
+                icon: const Icon(Icons.download_outlined),
+                onPressed: () => LiftedCover.opening(
+                  context,
+                  () => onDownload(forceQualityPicker: false),
+                ),
+              ),
             RowActionReveal(
               child: TrackCollectionQuickActions(
                 track: track,
@@ -840,6 +858,13 @@ class _TrackItemWithStatus extends ConsumerWidget {
     required void Function({bool forceQualityPicker}) onDownload,
   }) async {
     if (isQueued) return;
+
+    // A tap plays: the downloaded file if there is one, else the stream.
+    if (spotifyStreamUri(track) != null &&
+        await playLocalIfAvailable(context, ref, track)) {
+      return;
+    }
+    if (!context.mounted) return;
 
     void download({required bool another}) => LiftedCover.opening(
       context,

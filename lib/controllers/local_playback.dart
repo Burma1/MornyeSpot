@@ -26,9 +26,11 @@ String? spotifyStreamUri(Track track) {
     return null;
   }
   if (track.id.startsWith('spotify:track:')) return track.id;
-  final bare = RegExp(r'^[A-Za-z0-9]{22}$').hasMatch(track.id);
+  // The extension may hand over `ID` or `spotify:ID`.
+  final id = track.id.replaceFirst('spotify:', '');
+  final bare = RegExp(r'^[A-Za-z0-9]{22}$').hasMatch(id);
   return bare && (track.source?.startsWith('spotify') ?? false)
-      ? 'spotify:track:${track.id}'
+      ? 'spotify:track:$id'
       : null;
 }
 

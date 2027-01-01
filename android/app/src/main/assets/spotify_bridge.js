@@ -196,6 +196,18 @@
     };
   }
 
+  // How long the audio itself takes to arrive. Host only: the address is signed.
+  if (window.PerformanceObserver) {
+    try {
+      new PerformanceObserver(function (list) {
+        list.getEntries().forEach(function (e) {
+          var host = /^https:\/\/([^\/]*(?:spotifycdn\.com|scdn\.co|akamaized\.net))\/audio\//.exec(e.name);
+          if (host) log('audio ' + host[1] + ' in ' + Math.round(e.duration) + ' ms');
+        });
+      }).observe({ type: 'resource' });
+    } catch (e) {}
+  }
+
   // ---- The player's own services, found through React ----
   var services = null;
   function findServices() {
@@ -227,7 +239,7 @@
     return null;
   }
 
-  function until(test, ms) {
+  function until(test, ms, every) {
     return new Promise(function (resolve, reject) {
       var end = Date.now() + ms;
       (function look() {
@@ -235,7 +247,7 @@
         try { value = test(); } catch (e) {}
         if (value) resolve(value);
         else if (Date.now() > end) reject(new Error('timeout'));
-        else setTimeout(look, 250);
+        else setTimeout(look, every || 250);
       })();
     });
   }
@@ -269,14 +281,16 @@
     }]).then(function () { done('есть'); }, function (e) { done(e.name); });
   }
 
-  function play(id, uri, positionMs) {
+  function play(id, uri, positionMs, retried) {
     if (!/^spotify:track:[A-Za-z0-9]+$/.test(uri)) return send('result', { id: id, error: 'Неверный трек' });
     var mine = ++attempt;
     function ok() { send('result', { id: id }); }
     function fail(reason) {
       if (mine !== attempt) return ok();
+      if (services) { target = playing = null; services.player.pause(); }
       send('result', { id: id, error: reason + ' (лицензия: ' + licence + ')' });
     }
+    var began = Date.now();
     log('play ' + uri + ' at ' + positionMs + ', joined=' + joined);
     until(findServices, 30000).then(function (s) {
       // As Revera does: a play sent before the device has joined is lost.
@@ -292,6 +306,8 @@
         return Promise.resolve(player.resume()).then(ok);
       }
       var before = state && state.item && state.item.uri;
+      // A song stuck loading also swallows the next command: let go of it first.
+      var ready = Promise.resolve(state && state.isBuffering ? player.pause() : null).catch(function () {});
       target = uri;
       playing = null;
       try { player.setRepeat(0); player.setShuffle(false); } catch (e) {}
@@ -306,16 +322,24 @@
             var wanted = now.item.uri === uri || now.item.uri !== before;
             if (wanted) playing = now.item.uri;
             return wanted;
-          }, ms);
+          }, ms, 100);
       }
-      return Promise.resolve(send_()).then(function () { return started(10000); })
+      // A retry runs in a fresh page, which gets longer for a slow network.
+      var wait = retried ? 15000 : 8000; // both tries fit the app's 60 s
+      return ready.then(function () { if (mine === attempt) return send_(); }).then(function () { return started(wait); })
         .catch(function (e) {
           if (mine !== attempt) return true;
           var st = player.getState() || {};
           log('not started (' + e.message + '), item=' + (st.item && st.item.uri) + ' paused=' + st.isPaused +
-            ' buffering=' + st.isBuffering + ', sending again');
-          return Promise.resolve(send_()).then(function () { return started(20000); });
-        }).then(ok);
+            ' buffering=' + st.isBuffering);
+          // Sending again never unstuck a song that hangs buffering; a new page may.
+          if (st.isBuffering) throw new Error('stalled');
+          return Promise.resolve(send_()).then(function () { return started(wait); })
+            .catch(function () { throw new Error('stalled'); });
+        }).then(function () {
+          if (mine === attempt) log('started in ' + (Date.now() - began) + ' ms');
+          ok();
+        });
     }).catch(function (e) {
       fail(services ? 'Spotify не начал воспроизведение: ' + e.message : 'Веб-плеер Spotify не загрузился');
     });
