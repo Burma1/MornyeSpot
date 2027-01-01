@@ -90,6 +90,15 @@ class SpotifyService {
   }
 
   /// Throws a [PlatformException] that says why the track did not start.
+  /// Mirrors a Love in the app to Spotify's Liked Songs.
+  Future<void> setLiked(String uri, bool liked) async {
+    try {
+      await _channel.invokeMethod<void>('like', {'uri': uri, 'liked': liked});
+    } on PlatformException catch (e) {
+      _log.e('like $uri failed: ${e.message}');
+    }
+  }
+
   Future<void> play(String uri, int positionMs) async {
     try {
       await _channel.invokeMethod<void>('play', {

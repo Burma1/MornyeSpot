@@ -117,6 +117,9 @@ object SpotifyHost {
         val view = web ?: return
         val root = host.findViewById<ViewGroup>(android.R.id.content) ?: return
         if (view.parent !== root) return
+        // Nothing may start it again by itself from here on.
+        lastPlayer = null
+        script("pause()")
         root.removeView(view)
         log("activity destroyed, web player kept")
     }
@@ -149,6 +152,9 @@ object SpotifyHost {
                     waiting.removeAll { it.startsWith("play(") }
                     return ask(result) { id -> "play($id,$uri,$position)" }
                 }
+                "like" -> command(
+                    "like(${JSONObject.quote(call.argument<String>("uri") ?: "")},${call.argument<Boolean>("liked") == true})",
+                )
                 "diagnose" -> return ask(result) { id -> "diagnose($id)" }
                 "pause" -> {
                     lastPlayer = null
@@ -237,6 +243,8 @@ object SpotifyHost {
             emit("error", JSONObject.quote("Веб-плеер перезапущен. Повторите действие."))
             return
         }
+        // The app was swiped away: the song stays where it was.
+        if (activity.get()?.isDestroyed != false) return
         recoveredAt = now
         main.postDelayed({
             try {

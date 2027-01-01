@@ -1,3 +1,6 @@
+import 'package:mornye/services/spotify/spotify_service.dart';
+import 'package:mornye/controllers/local_playback.dart';
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart' show compute, mapEquals, mergeSort;
@@ -284,6 +287,8 @@ class LibraryCollectionsNotifier extends Notifier<LibraryCollectionsState> {
       dbUpsert: _db.upsertLovedEntry,
     );
     if (loved) _endorse([track], AutoplayFeedbackKind.loved);
+    final uri = spotifyStreamUri(track);
+    if (uri != null) unawaited(SpotifyService.instance.setLiked(uri, loved));
     return loved;
   }
 

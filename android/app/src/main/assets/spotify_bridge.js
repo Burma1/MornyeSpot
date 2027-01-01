@@ -367,7 +367,18 @@
     }).catch(function () {});
   }
 
+  // Saves or removes a track in the account's Liked Songs.
+  function like(uri, liked) {
+    until(findServices, 30000).then(function (s) {
+      var library = s.get('LibraryAPI');
+      if (!library) throw new Error('no LibraryAPI');
+      return library[liked ? 'add' : 'remove']({ uris: [uri] });
+    }).then(function () { log('like ' + uri + ' = ' + liked); },
+      function (e) { log('like failed: ' + e.message); });
+  }
+
   window.__mornye = {
+    like: like,
     relayed: relayed,
     parse: parse,
     collection: collection,

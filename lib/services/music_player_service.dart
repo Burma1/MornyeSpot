@@ -4494,7 +4494,12 @@ class MusicPlayerHandler extends BaseAudioHandler
   Future<void> onTaskRemoved() async {
     // A new launcher icon removes the old entry's task, not the person.
     if (AppIconService.taskRemovalFromIconChange()) return;
-    if (_settings.stopWhenClearedFromRecents) await stop();
+    // Swiped away: stop fully if asked to, otherwise hold the song where it is.
+    if (_settings.stopWhenClearedFromRecents) {
+      await stop();
+    } else {
+      await pause();
+    }
   }
 
   /// The system stops without arguments, as when the playback notification
