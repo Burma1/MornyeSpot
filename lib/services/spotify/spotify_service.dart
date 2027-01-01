@@ -103,6 +103,19 @@ class SpotifyService {
     return false;
   }
 
+  /// Tells Spotify not to suggest [uri]. False if it was not saved.
+  Future<bool> setBanned(String uri, bool banned) async {
+    try {
+      await _channel.invokeMethod<void>('ban', {'uri': uri, 'banned': banned});
+      return true;
+    } on PlatformException catch (e) {
+      _log.e('ban $uri failed: ${e.message}');
+    } on MissingPluginException {
+      // No native side on this platform.
+    }
+    return false;
+  }
+
   Future<void> refreshLogin() async {
     loggedIn.value = await _quiet<bool>('isLoggedIn') ?? false;
   }

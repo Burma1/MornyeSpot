@@ -1,3 +1,4 @@
+import 'package:mornye/services/spotify/spotify_radio.dart';
 import 'package:mornye/services/spotify/spotify_service.dart';
 import 'package:mornye/controllers/local_playback.dart';
 import 'dart:async';
@@ -335,6 +336,7 @@ class LibraryCollectionsNotifier extends Notifier<LibraryCollectionsState> {
       addedAt: now,
     );
     if (_spotifySync != null) _changedInSync[uri] = (liked, entry);
+    if (liked) unawaited(setSpotifyDislike(uri, false));
     final id = uri.split(':').last;
     state = state.copyWith(
       spotifyLoved: [

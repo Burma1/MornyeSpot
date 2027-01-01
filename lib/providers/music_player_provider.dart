@@ -8,6 +8,7 @@ import 'package:mornye/models/track.dart';
 import 'package:mornye/models/unified_library_item.dart';
 import 'package:mornye/providers/download_queue_provider.dart';
 import 'package:mornye/providers/settings_provider.dart';
+import 'package:mornye/services/spotify/spotify_radio.dart';
 import 'package:mornye/services/history_database.dart';
 import 'package:mornye/services/history_row_mapper.dart';
 import 'package:mornye/services/library_database.dart';
@@ -611,6 +612,14 @@ class MusicPlayerController {
             song.artist,
           ).any((credited) => credited.toLowerCase() == name))
             song,
+      ];
+    }
+    // The whole-library shuffle also brings songs Spotify suggests.
+    if (artist == null && media.isNotEmpty && pickTarget == null) {
+      final seeds = [...media]..shuffle();
+      media = [
+        ...media,
+        ...await spotifyRadio(seeds.take(3).toList(), limit: 30, exclude: media),
       ];
     }
     if (media.isEmpty) return false;

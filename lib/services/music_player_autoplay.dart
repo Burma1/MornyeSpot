@@ -651,6 +651,10 @@ class _MusicAutoplay {
     try {
       final tail = handler._media.last;
       await history.load();
+      // Spotify's similar songs first; the Library when it has none to give.
+      if (await _fillFromSpotify(tail.kind.isSong ? tail : seed, generation)) {
+        return;
+      }
       final candidates = await loadLibrary(tail.kind.isSong ? tail : seed);
       final signals = await _loadSignals(candidates);
       if (!enabled ||
@@ -745,9 +749,44 @@ class _MusicAutoplay {
           runtime.ranker.remember(pick.media.source, pick.parts);
         }
       }
+      _append([for (final pick in selected) pick.media]);
+    } catch (error) {
+      _log.w('Could not prepare Library Autoplay: $error');
+    }
+  }
+
+  Future<bool> _fillFromSpotify(PlayableMedia seed, int generation) async {
+    final revision = handler._sessionQueueRevision;
+    final songs = await spotifyRadio(
+      [seed],
+      limit: 6 - (handler._media.length - handler._index - 1),
+      exclude: [
+        ...handler._media,
+        for (final item in handler._media)
+          if (_dismissed.contains(item.source)) item,
+      ],
+    );
+    final fresh = [
+      for (final song in songs)
+        if (!_dismissed.contains(song.source)) song,
+    ];
+    if (fresh.isEmpty) return false;
+    // A queue that changed meanwhile asks again on its own.
+    if (!enabled ||
+        handler._disposed ||
+        generation != _generation ||
+        revision != handler._sessionQueueRevision) {
+      return true;
+    }
+    fresh.forEach(remember);
+    _append(fresh);
+    return true;
+  }
+
+  void _append(List<PlayableMedia> songs) {
       final additions = [
-        for (final pick in selected)
-          PlayableMedia.fromJson({...pick.media.toJson(), 'autoplay': true})!,
+        for (final song in songs)
+          PlayableMedia.fromJson({...song.toJson(), 'autoplay': true})!,
       ];
       final queueItems = additions.map(handler._toMediaItem).toList();
       handler._media.addAll(additions);
@@ -758,9 +797,6 @@ class _MusicAutoplay {
       unawaited(
         handler._persistSession(position: handler.playbackState.value.position),
       );
-    } catch (error) {
-      _log.w('Could not prepare Library Autoplay: $error');
-    }
   }
 }
 

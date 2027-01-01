@@ -34,7 +34,7 @@ import 'package:mornye/utils/logger.dart';
 const _settingsKey = 'app_settings';
 const _settingsCorruptBackupKey = 'app_settings_corrupt_backup';
 const _migrationVersionKey = 'settings_migration_version';
-const _currentMigrationVersion = 18;
+const _currentMigrationVersion = 19;
 
 /// Set while someone who had the search field on Home has not yet seen the
 /// pointer to the Search tab.
@@ -432,6 +432,10 @@ class SettingsNotifier extends Notifier<AppSettings> {
       // and was stored for every install, so it is turned on once.
       if (lastMigration > 0 && lastMigration < 18 && !state.showRadioTab) {
         state = state.copyWith(showRadioTab: true);
+      }
+      // Migration 19: a song is followed by a similar one; turned on once.
+      if (lastMigration > 0 && lastMigration < 19 && !state.autoplay) {
+        state = state.copyWith(autoplay: true);
       }
       await prefs.setInt(_migrationVersionKey, _currentMigrationVersion);
       await _saveSettings();

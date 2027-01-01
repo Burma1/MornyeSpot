@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' show lerpDouble;
 
+import 'package:mornye/services/playable_media.dart';
+import 'package:mornye/services/spotify/spotify_radio.dart';
 import 'package:audio_service/audio_service.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoIcons;
@@ -2259,6 +2261,26 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
     await run(action);
   }
 
+  Future<void> _startSongRadio(MediaItem item) async {
+    final controller = ref.read(musicPlayerControllerProvider);
+    final songs = await spotifyRadio([
+      PlayableMedia(
+        id: item.id,
+        source: item.id,
+        title: item.title,
+        artist: item.artist ?? '',
+      ),
+    ]);
+    if (songs.isNotEmpty) {
+      await controller.playAll(songs);
+    } else if (mounted) {
+      showAppSnackBar(
+        context,
+        content: const Text('Не удалось подобрать радио'),
+      );
+    }
+  }
+
   /// What a row of the player's menu does, by its name.
   Future<void> _runMoreAction(
     BuildContext context,
@@ -2291,6 +2313,9 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
         break;
       case 'favorite':
         await togglePlayerItemLoved(this.context, ref, mediaItem);
+        break;
+      case 'radio':
+        await _startSongRadio(mediaItem);
         break;
       case 'playlist':
         await addPlayerItemToPlaylist(this.context, ref, mediaItem);
@@ -2390,6 +2415,8 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
           iconColor: loved ? Theme.of(sheetContext).colorScheme.error : null,
           arrow: false,
         ),
+        if (spotifyReady)
+          _MoreRow('radio', Icons.radio, 'Радио по треку', arrow: false),
         _MoreRow(
           'playlist',
           Icons.playlist_add,

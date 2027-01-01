@@ -256,6 +256,7 @@
   var target = null;   // the uri Mornye asked for
   var playing = null;  // the uri Spotify plays for it (may be a relink)
   var attempt = 0;
+  var starting = false; // a play command the player has not carried out yet
 
   function isAd(item) { return item.type === 'ad' || /^spotify:ad:/.test(item.uri || ''); }
 
@@ -284,9 +285,11 @@
   function play(id, uri, positionMs, retried) {
     if (!/^spotify:track:[A-Za-z0-9]+$/.test(uri)) return send('result', { id: id, error: 'Неверный трек' });
     var mine = ++attempt;
+    starting = true;
     function ok() { send('result', { id: id }); }
     function fail(reason) {
       if (mine !== attempt) return ok();
+      starting = false;
       if (services) { target = playing = null; services.player.pause(); }
       send('result', { id: id, error: reason + ' (лицензия: ' + licence + ')' });
     }
@@ -326,7 +329,12 @@
       }
       // A retry runs in a fresh page, which gets longer for a slow network.
       var wait = retried ? 15000 : 8000; // both tries fit the app's 60 s
-      return ready.then(function () { if (mine === attempt) return send_(); }).then(function () { return started(wait); })
+      return ready.then(function () { if (mine === attempt) return send_(); }).then(function () { return started(retried ? wait : 5000); })
+        .catch(function (e) {
+          var now = player.getState() || {};
+          if (retried || mine !== attempt || !now.isBuffering) throw e;
+          return started(wait - 5000);
+        })
         .catch(function (e) {
           if (mine !== attempt) return true;
           var st = player.getState() || {};
@@ -337,6 +345,7 @@
           return Promise.resolve(send_()).then(function () { return started(wait); })
             .catch(function () { throw new Error('stalled'); });
         }).then(function () {
+          if (mine === attempt) starting = false;
           if (mine === attempt) log('started in ' + (Date.now() - began) + ' ms');
           ok();
         });
@@ -355,7 +364,7 @@
       playing = s.item.uri;
     }
     // Android can pause the audio element while the player still says it plays.
-    if (!s.isPaused && !s.isBuffering && media && media.paused && !media.ended) {
+    if (!starting && !s.isPaused && !s.isBuffering && media && media.paused && !media.ended) {
       log('audio element paused while playing, starting it again');
       var again = media.play();
       if (again) again.catch(function (e) { log('audio restart refused: ' + e.name); });
@@ -436,7 +445,24 @@
     }).catch(function (e) { send('result', { id: id, error: 'liked: ' + e.message }); });
   }
 
+  // A dislike: hidden from radio and mixes, and left out of the taste profile.
+  function ban(id, uri, banned) {
+    until(findServices, 30000).then(function (s) {
+      var api = s.get('CollectionPlatformAPI');
+      if (!api) throw new Error('no CollectionPlatformAPI');
+      return Promise.all(['ban', 'ignoreinrecs'].map(function (set) {
+        return Promise.resolve().then(function () { return api[banned ? 'add' : 'remove'](set, [uri]); })
+          .then(function () { log(set + ' ' + uri + ' = ' + banned); return true; },
+            function (e) { log(set + ' failed: ' + e.message); return false; });
+      }));
+    }).then(function (done) {
+      if (done.indexOf(true) < 0) throw new Error('not saved');
+      send('result', { id: id });
+    }).catch(function (e) { send('result', { id: id, error: 'ban: ' + e.message }); });
+  }
+
   window.__mornye = {
+    ban: ban,
     likedAll: likedAll,
     like: like,
     relayed: relayed,
@@ -446,7 +472,7 @@
     play: play,
     diagnose: diagnose,
     browse: browse,
-    pause: function () { attempt++; if (services) services.player.pause(); else if (media) media.pause(); },
+    pause: function () { attempt++; starting = false; if (services) services.player.pause(); else if (media) media.pause(); },
     seek: function (ms) { if (services && target) services.player.seekTo(ms); },
     search: function (text) { go('/search/' + encodeURIComponent(text)); },
     home: function () { go('/'); }
