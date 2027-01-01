@@ -236,6 +236,12 @@ object SpotifyHost {
     private fun recover(crashed: Boolean) {
         val state = lastPlayer
         destroy()
+        // Swiped away: load a fresh page now, so that Play in the shade starts at once.
+        if (activity.get()?.isDestroyed != false) {
+            log("web player process gone after the app closed, preparing a new one")
+            main.postDelayed({ if (loggedIn()) ensureWeb() }, 500)
+            return
+        }
         log("web player process gone, crashed=$crashed, playing=${state?.optBoolean("playing")}")
         val now = android.os.SystemClock.elapsedRealtime()
         // Once in half a minute: a page that keeps dying must not loop.

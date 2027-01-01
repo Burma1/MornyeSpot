@@ -1,3 +1,4 @@
+import 'package:mornye/widgets/player_like_buttons.dart';
 import 'dart:math' as math;
 
 import 'package:audio_service/audio_service.dart';
@@ -646,6 +647,10 @@ class MaterialPlayerLayout extends StatelessWidget {
                   alignment: AlignmentDirectional.topStart,
                   child: Row(
                     children: [
+                      if (kind.isSong) ...[
+                        PlayerDislikeButton(item: mediaItem),
+                        const SizedBox(width: 12),
+                      ],
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -707,6 +712,10 @@ class MaterialPlayerLayout extends StatelessWidget {
                           ],
                         ),
                       ),
+                      if (kind.isSong) ...[
+                        const SizedBox(width: 12),
+                        PlayerLikeButton(item: mediaItem),
+                      ],
                     ],
                   ),
                 ),
