@@ -968,7 +968,7 @@ class _HomeFoldThumbs extends ConsumerWidget {
             : null;
         final mixes = read(libraryMixesProvider) ?? const <LibraryMixView>[];
         final loved = ref.watch(
-          libraryCollectionsProvider.select((s) => s.loved.firstOrNull?.track),
+          libraryCollectionsProvider.select((s) => s.allLoved.firstOrNull?.track),
         );
         return [
           if (saved != null) online(saved.toMediaItem().artUri?.toString()),

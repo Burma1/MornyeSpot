@@ -264,6 +264,25 @@ class LibraryCollectionsDatabase {
   }
 
   static Future<void> _onOpenDb(Database db) async {
+    // Spotify's likes are a device-local cache, apart from Mornye's own, so
+    // they stay out of backups and Link. `pending` holds unsent changes.
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS spotify_liked (
+        account_id TEXT NOT NULL,
+        uri TEXT NOT NULL,
+        track_json TEXT NOT NULL,
+        added_at TEXT NOT NULL,
+        PRIMARY KEY (account_id, uri)
+      )
+    ''');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS spotify_like_ops (
+        uri TEXT PRIMARY KEY,
+        liked INTEGER NOT NULL,
+        track_json TEXT NOT NULL,
+        added_at TEXT NOT NULL
+      )
+    ''');
     // Device-local bindings stay out of exported playlists and Link.
     await db.execute('''
       CREATE TABLE IF NOT EXISTS playlist_folders (
@@ -785,6 +804,66 @@ class LibraryCollectionsDatabase {
 
   // Media browsers read bounded lists straight from SQLite: the snapshot's
   // native job needs the backend channel an Activity registers.
+
+  Future<List<Map<String, Object?>>> spotifyLikedRows() async =>
+      (await database).query('spotify_liked', orderBy: 'added_at DESC');
+
+  Future<List<Map<String, Object?>>> spotifyLikeOps() async =>
+      (await database).query('spotify_like_ops', orderBy: 'added_at');
+
+  /// One transaction: a failure keeps the previous cache.
+  Future<void> replaceSpotifyLiked(
+    String account,
+    List<Map<String, Object?>> rows,
+  ) async => (await database).transaction((txn) async {
+    await txn.delete('spotify_liked');
+    final batch = txn.batch();
+    for (final row in rows) {
+      batch.insert('spotify_liked', {
+        ...row,
+        'account_id': account,
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+    }
+    await batch.commit(noResult: true);
+  });
+
+  /// Updates the cache and remembers the change until Spotify accepts it.
+  Future<void> queueSpotifyLike(
+    String uri,
+    bool liked,
+    String trackJson,
+    String addedAt,
+  ) async => (await database).transaction((txn) async {
+    await txn.insert('spotify_like_ops', {
+      'uri': uri,
+      'liked': liked ? 1 : 0,
+      'track_json': trackJson,
+      'added_at': addedAt,
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+    await txn.delete('spotify_liked', where: 'uri = ?', whereArgs: [uri]);
+    if (liked) {
+      await txn.insert('spotify_liked', {
+        'account_id': '',
+        'uri': uri,
+        'track_json': trackJson,
+        'added_at': addedAt,
+      });
+    }
+  });
+
+  /// Only drops the change that was sent, not a newer one for the same song.
+  Future<void> finishSpotifyLike(String uri, String addedAt) async =>
+      (await database).delete(
+        'spotify_like_ops',
+        where: 'uri = ? AND added_at = ?',
+        whereArgs: [uri, addedAt],
+      );
+
+  Future<void> clearSpotifyLikes() async =>
+      (await database).transaction((txn) async {
+        await txn.delete('spotify_liked');
+        await txn.delete('spotify_like_ops');
+      });
 
   /// Loved songs, the most recently loved first.
   Future<List<Track>> loadLovedTracks({int limit = 500}) async => _decodeTracks(

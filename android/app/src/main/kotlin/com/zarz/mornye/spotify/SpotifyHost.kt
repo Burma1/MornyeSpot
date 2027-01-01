@@ -152,9 +152,12 @@ object SpotifyHost {
                     waiting.removeAll { it.startsWith("play(") }
                     return ask(result) { id -> "play($id,$uri,$position)" }
                 }
-                "like" -> command(
-                    "like(${JSONObject.quote(call.argument<String>("uri") ?: "")},${call.argument<Boolean>("liked") == true})",
-                )
+                "like" -> {
+                    val uri = JSONObject.quote(call.argument<String>("uri") ?: "")
+                    val liked = call.argument<Boolean>("liked") == true
+                    return ask(result) { id -> "like($id,$uri,$liked)" }
+                }
+                "likedAll" -> return ask(result) { id -> "likedAll($id)" }
                 "diagnose" -> return ask(result) { id -> "diagnose($id)" }
                 "pause" -> {
                     lastPlayer = null

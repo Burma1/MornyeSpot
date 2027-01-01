@@ -1037,7 +1037,7 @@ extension _QueueTabCollectionItemWidgets on _QueueTabState {
         collectionState,
       );
       final newest = switch (entry.type) {
-        _CollectionEntryType.loved => collectionState.loved,
+        _CollectionEntryType.loved => collectionState.allLoved,
         _CollectionEntryType.wishlist => collectionState.wishlist,
         _ => const <CollectionTrackEntry>[],
       };

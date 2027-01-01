@@ -22,7 +22,7 @@ import 'package:mornye/widgets/header_toolbar_actions.dart';
 /// Recheck its immutable track list only when the loved songs change.
 final _allLoved = Provider.autoDispose.family<bool, List<Track>>((ref, tracks) {
   if (tracks.isEmpty) return false;
-  ref.watch(libraryCollectionsProvider.select((state) => state.loved));
+  ref.watch(libraryCollectionsProvider.select((state) => state.allLoved));
   return tracks.every(ref.read(libraryCollectionsProvider).isLoved);
 });
 

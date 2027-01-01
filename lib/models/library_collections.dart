@@ -310,9 +310,31 @@ class PlaylistPickerSummaryRequest {
   int get hashCode => Object.hashAll(trackKeys);
 }
 
+/// The Spotify ID of [track], if it has one.
+String? spotifyTrackId(Track track) {
+  if (track.id.startsWith('spotify:track:')) return track.id.substring(14);
+  final bare = RegExp(r'^[A-Za-z0-9]{22}$').hasMatch(track.id);
+  return bare && (track.source?.startsWith('spotify') ?? false)
+      ? track.id
+      : null;
+}
+
+/// Everything two likes of one song may share.
+Iterable<String> lovedIdentities(Track track) sync* {
+  final id = spotifyTrackId(track);
+  if (id != null) yield 'spotify-id:$id';
+  final isrc = track.isrc?.trim().toUpperCase();
+  if (isrc != null && isrc.isNotEmpty) yield 'isrc-code:$isrc';
+  yield trackCollectionKey(track);
+}
+
 class LibraryCollectionsState {
   final List<CollectionTrackEntry> wishlist;
+  /// Loved in Mornye. Backups and Link carry only these.
   final List<CollectionTrackEntry> loved;
+
+  /// Spotify's Liked Songs while logged in.
+  final List<CollectionTrackEntry> spotifyLoved;
   final List<UserPlaylistCollection> playlists;
   final List<CollectionArtistEntry> favoriteArtists;
   final bool isLoaded;
@@ -325,6 +347,7 @@ class LibraryCollectionsState {
   LibraryCollectionsState({
     this.wishlist = const [],
     this.loved = const [],
+    this.spotifyLoved = const [],
     this.playlists = const [],
     this.favoriteArtists = const [],
     this.isLoaded = false,
@@ -348,7 +371,28 @@ class LibraryCollectionsState {
            allPlaylistTrackKeys ?? _buildPlaylistTrackKeys(playlists);
 
   int get wishlistCount => wishlist.length;
-  int get lovedCount => loved.length;
+  int get lovedCount => allLoved.length;
+
+  /// Both sources, newest first, one row per song. Mornye's copy wins.
+  late final List<CollectionTrackEntry> allLoved = _mergeLoved();
+
+  late final Set<String> _allLovedIds = {
+    for (final entry in allLoved) ...lovedIdentities(entry.track),
+  };
+
+  List<CollectionTrackEntry> _mergeLoved() {
+    if (spotifyLoved.isEmpty) return loved;
+    final seen = <String>{
+      for (final entry in loved) ...lovedIdentities(entry.track),
+    };
+    final merged = [
+      ...loved,
+      for (final entry in spotifyLoved)
+        if (!lovedIdentities(entry.track).any(seen.contains)) entry,
+    ];
+    merged.sort((a, b) => b.addedAt.compareTo(a.addedAt));
+    return List.unmodifiable(merged);
+  }
   int get playlistCount => playlists.length;
   int get favoriteArtistCount => favoriteArtists.length;
 
@@ -357,17 +401,18 @@ class LibraryCollectionsState {
     return _wishlistKeys.contains(key);
   }
 
-  bool isLoved(Track track) {
-    final key = trackCollectionKey(track);
-    return _lovedKeys.contains(key);
-  }
+  bool isLoved(Track track) =>
+      _lovedKeys.contains(trackCollectionKey(track)) ||
+      (spotifyLoved.isNotEmpty &&
+          lovedIdentities(track).any(_allLovedIds.contains));
 
   bool containsWishlistKey(String trackKey) {
     return _wishlistKeys.contains(trackKey);
   }
 
   bool containsLovedKey(String trackKey) {
-    return _lovedKeys.contains(trackKey);
+    return _lovedKeys.contains(trackKey) ||
+        (spotifyLoved.isNotEmpty && _allLovedIds.contains(trackKey));
   }
 
   bool isFavoriteArtist({
@@ -395,6 +440,7 @@ class LibraryCollectionsState {
   LibraryCollectionsState copyWith({
     List<CollectionTrackEntry>? wishlist,
     List<CollectionTrackEntry>? loved,
+    List<CollectionTrackEntry>? spotifyLoved,
     List<UserPlaylistCollection>? playlists,
     List<CollectionArtistEntry>? favoriteArtists,
     bool? isLoaded,
@@ -418,6 +464,7 @@ class LibraryCollectionsState {
     return LibraryCollectionsState(
       wishlist: nextWishlist,
       loved: nextLoved,
+      spotifyLoved: spotifyLoved ?? this.spotifyLoved,
       playlists: nextPlaylists,
       favoriteArtists: nextFavoriteArtists,
       isLoaded: isLoaded ?? this.isLoaded,

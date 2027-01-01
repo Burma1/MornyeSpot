@@ -341,7 +341,7 @@ class _Playlist extends _Opens {
       entries = playlist.tracks;
     } else {
       final state = ahead.container.read(libraryCollectionsProvider);
-      entries = _sort == 'loved' ? state.loved : state.wishlist;
+      entries = _sort == 'loved' ? state.allLoved : state.wishlist;
     }
     final sort =
         ahead.container.read(collectionTrackSortsProvider)[_sort ??

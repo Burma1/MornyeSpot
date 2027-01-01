@@ -265,7 +265,7 @@ class _HomeStageSectionState extends ConsumerState<_HomeStageSection>
   }
 
   StagePick _lovedPick(StageNow? now) {
-    final loved = ref.watch(libraryCollectionsProvider.select((s) => s.loved));
+    final loved = ref.watch(libraryCollectionsProvider.select((s) => s.allLoved));
     final picks = collagePicks(
       [for (final entry in loved) entry.track],
       album: collageTrackKey,
@@ -397,7 +397,7 @@ class _HomeStageSectionState extends ConsumerState<_HomeStageSection>
       final choices = <_HomeStageChoice>[
         ...mixes.take(1),
         if (ref.watch(
-          libraryCollectionsProvider.select((s) => s.loved.isNotEmpty),
+          libraryCollectionsProvider.select((s) => s.allLoved.isNotEmpty),
         ))
           (id: _homeLovedPick, pick: _lovedPick),
         ...albums.take(1),

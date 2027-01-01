@@ -368,16 +368,52 @@
   }
 
   // Saves or removes a track in the account's Liked Songs.
-  function like(uri, liked) {
+  function like(id, uri, liked) {
     until(findServices, 30000).then(function (s) {
       var library = s.get('LibraryAPI');
       if (!library) throw new Error('no LibraryAPI');
       return library[liked ? 'add' : 'remove']({ uris: [uri] });
-    }).then(function () { log('like ' + uri + ' = ' + liked); },
-      function (e) { log('like failed: ' + e.message); });
+    }).then(function () { log('like ' + uri + ' = ' + liked); send('result', { id: id }); },
+      function (e) { send('result', { id: id, error: 'like: ' + e.message }); });
+  }
+
+  // Every page of Liked Songs. A partial list is never reported as success.
+  function likedAll(id) {
+    until(findServices, 30000).then(function (s) {
+      var library = s.get('LibraryAPI');
+      if (!library) throw new Error('no LibraryAPI');
+      var user = s.get('UserAPI');
+      var account = Promise.resolve(user && user.getUser ? user.getUser() : null)
+        .then(function (u) { return (u && (u.uri || u.username)) || 'default'; }, function () { return 'default'; });
+      var tracks = [];
+      function page(offset) {
+        return library.getTracks({ limit: 500, offset: offset }).then(function (answer) {
+          var items = answer && answer.items;
+          if (!items) throw new Error('no items at ' + offset);
+          if (!offset && items[0]) log('liked fields: ' + Object.keys(items[0]).join(','));
+          items.forEach(function (w) {
+            var track = trackOf(w);
+            if (!track) return;
+            var inner = w.track || w;
+            var added = w.addedAt || w.added_at;
+            track.addedAt = (added && (added.isoString || added)) || null;
+            track.album = ((inner.album || inner.albumOfTrack) || {}).name || '';
+            tracks.push(track);
+          });
+          var next = offset + items.length;
+          var total = answer.totalLength;
+          var more = items.length && (typeof total === 'number' ? next < total : items.length === 500);
+          return more ? page(next) : tracks;
+        });
+      }
+      return Promise.all([account, page(0)]);
+    }).then(function (done) {
+      send('result', { id: id, value: JSON.stringify({ account: done[0], tracks: done[1] }) });
+    }).catch(function (e) { send('result', { id: id, error: 'liked: ' + e.message }); });
   }
 
   window.__mornye = {
+    likedAll: likedAll,
     like: like,
     relayed: relayed,
     parse: parse,

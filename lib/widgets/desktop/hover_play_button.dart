@@ -284,7 +284,7 @@ Future<List<Track>> savedPlaylistTracks(WidgetRef ref, String? id) async {
   }
   final collections = ref.read(libraryCollectionsProvider);
   final entries = id == null
-      ? collections.loved
+      ? collections.allLoved
       : collections.playlistById(id)?.tracks ?? const <CollectionTrackEntry>[];
   final sort =
       ref.read(collectionTrackSortsProvider)[id == null

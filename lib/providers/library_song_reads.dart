@@ -78,7 +78,7 @@ final lovedOpeningProvider = FutureProvider.autoDispose<List<Track>>((
   // The start of a long list says enough about it.
   const read = 400;
   final includeLocal = watchLibrarySongs(ref);
-  final loved = ref.watch(libraryCollectionsProvider.select((s) => s.loved));
+  final loved = ref.watch(libraryCollectionsProvider.select((s) => s.allLoved));
   final sort =
       ref.watch(collectionTrackSortsProvider.select((s) => s['loved'])) ??
       CollectionTrackSort.custom;

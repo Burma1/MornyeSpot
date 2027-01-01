@@ -74,6 +74,7 @@ import 'package:mornye/widgets/collection_hero/cover_collage.dart';
 import 'package:mornye/widgets/collection_hero/hero_buttons.dart';
 import 'package:mornye/widgets/collection_hero/song_columns.dart';
 import 'package:mornye/widgets/collection_queue_actions.dart';
+import 'package:mornye/widgets/app_refresh_indicator.dart';
 import 'package:mornye/widgets/collection_reorder_sliver.dart';
 import 'package:mornye/widgets/motion/arriving_row.dart' show moveListRows;
 import 'package:mornye/widgets/motion/leaving_rows.dart';
@@ -454,7 +455,7 @@ class _LibraryTracksFolderScreenState
       case LibraryTracksFolderMode.loved:
         playlist = null;
         entries = ref.watch(
-          libraryCollectionsProvider.select((state) => state.loved),
+          libraryCollectionsProvider.select((state) => state.allLoved),
         );
         break;
       case LibraryTracksFolderMode.playlist:
@@ -575,7 +576,7 @@ class _LibraryTracksFolderScreenState
           .watch(localLibraryCoversProvider(_folderData.coverRequest))
           .maybeWhen(data: (covers) => covers, orElse: () => null);
     }
-    final scaffold = CollectionScaffold(
+    final page = CollectionScaffold(
       scrollController: scrollController,
       isSelectionMode: showsSelectionBar,
       onExitSelectionMode: exitSelectionMode,
@@ -800,6 +801,15 @@ class _LibraryTracksFolderScreenState
         ),
       ],
     );
+    // Pulling down on Loved reads Spotify's Liked Songs again.
+    final scaffold = widget.mode == LibraryTracksFolderMode.loved
+        ? AppRefreshIndicator(
+            onRefresh: () => ref
+                .read(libraryCollectionsProvider.notifier)
+                .syncSpotifyLikes(force: true),
+            child: page,
+          )
+        : page;
     return PopScope(
       canPop: !_editingOrder && !_find.isOpen,
       onPopInvokedWithResult: (didPop, _) {

@@ -1861,7 +1861,7 @@ class _HomeLovedArt extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final colorScheme = Theme.of(context).colorScheme;
     final first = ref.watch(
-      libraryCollectionsProvider.select((s) => s.loved.firstOrNull?.track),
+      libraryCollectionsProvider.select((s) => s.allLoved.firstOrNull?.track),
     );
     final cover = first == null
         ? null

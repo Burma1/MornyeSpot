@@ -90,13 +90,34 @@ class SpotifyService {
   }
 
   /// Throws a [PlatformException] that says why the track did not start.
-  /// Mirrors a Love in the app to Spotify's Liked Songs.
-  Future<void> setLiked(String uri, bool liked) async {
+  /// Mirrors a Love in the app to Spotify's Liked Songs. False if not saved.
+  Future<bool> setLiked(String uri, bool liked) async {
     try {
       await _channel.invokeMethod<void>('like', {'uri': uri, 'liked': liked});
+      return true;
     } on PlatformException catch (e) {
       _log.e('like $uri failed: ${e.message}');
+    } on MissingPluginException {
+      // No native side on this platform.
     }
+    return false;
+  }
+
+  Future<void> refreshLogin() async {
+    loggedIn.value = await _quiet<bool>('isLoggedIn') ?? false;
+  }
+
+  /// All of Liked Songs as `{account, tracks}`, or null if any page failed.
+  Future<Map<String, dynamic>?> likedAll() async {
+    try {
+      final json = await _channel.invokeMethod<String>('likedAll');
+      return json == null ? null : jsonDecode(json) as Map<String, dynamic>;
+    } on PlatformException catch (e) {
+      _log.e('liked sync failed: ${e.message}');
+    } on MissingPluginException {
+      // No native side on this platform.
+    }
+    return null;
   }
 
   Future<void> play(String uri, int positionMs) async {

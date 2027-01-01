@@ -7,6 +7,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:mornye/providers/extension_provider.dart';
 import 'package:mornye/providers/music_player_provider.dart';
 import 'package:mornye/screens/extension_collection_screens.dart';
+import 'package:mornye/screens/library_tracks_folder_screen.dart';
+import 'package:mornye/providers/library_collections_provider.dart';
 import 'package:mornye/services/playable_media.dart';
 import 'package:mornye/services/spotify/spotify_service.dart';
 
@@ -48,6 +50,9 @@ Widget _collectionPage(WidgetRef ref, SpotifyItem item) {
       .read(extensionProvider)
       .extensions
       .any((e) => e.id == extensionId && e.enabled);
+  if (item.path == '/collection/tracks') {
+    return const LibraryTracksFolderScreen(mode: LibraryTracksFolderMode.loved);
+  }
   final parts = item.uri.split(':');
   if (installed && parts.length == 3) {
     switch (parts[1]) {

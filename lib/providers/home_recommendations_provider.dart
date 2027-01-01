@@ -74,7 +74,7 @@ final homeRecommendationSeedsProvider =
             for (final entry
                 in ref
                     .read(libraryCollectionsProvider)
-                    .loved
+                    .allLoved
                     .take(_seedsPerKind))
               _seed(entry.track),
           ],

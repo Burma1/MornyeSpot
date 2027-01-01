@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart' show compute, mapEquals, mergeSort;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:mornye/models/library_collections.dart';
 import 'package:mornye/models/track.dart';
 import 'package:mornye/services/artwork_repair.dart';
@@ -116,6 +117,7 @@ class LibraryCollectionsNotifier extends Notifier<LibraryCollectionsState> {
   @override
   LibraryCollectionsState build() {
     _loadFuture = _load();
+    _watchSpotify();
     return LibraryCollectionsState();
   }
 
@@ -138,6 +140,245 @@ class LibraryCollectionsNotifier extends Notifier<LibraryCollectionsState> {
       _log.e('Failed to load library collections', error, stack);
       if (ref.mounted) state = state.copyWith(isLoaded: true);
     }
+  }
+
+  static const _spotifySyncedKey = 'spotify_liked_synced_at';
+  static const _spotifySyncGap = Duration(minutes: 15);
+  Future<void>? _spotifySync;
+  int _spotifyGeneration = 0;
+
+  /// Changes made while a sync was reading pages, which may predate them.
+  final Map<String, (bool, CollectionTrackEntry)> _changedInSync = {};
+
+  void _watchSpotify() {
+    if (!SpotifyService.supported) return;
+    try {
+      final service = SpotifyService.instance;
+      void onLogin() {
+        if (service.loggedIn.value) {
+          unawaited(syncSpotifyLikes());
+        } else {
+          unawaited(_forgetSpotify());
+        }
+      }
+
+      service.loggedIn.addListener(onLogin);
+      ref.onDispose(() => service.loggedIn.removeListener(onLogin));
+      unawaited(
+        Future.microtask(() async {
+          await service.refreshLogin();
+          if (ref.mounted && service.loggedIn.value) await syncSpotifyLikes();
+        }).catchError((Object e) => _log.w('Spotify likes unavailable: $e')),
+      );
+    } catch (e) {
+      // Hosts without a platform binding run as plain Mornye.
+      _log.w('Spotify likes unavailable: $e');
+    }
+  }
+
+  CollectionTrackEntry _spotifyEntry(String json, String addedAt) {
+    final track = Track.fromJson(jsonDecode(json) as Map<String, dynamic>);
+    return CollectionTrackEntry(
+      key: trackCollectionKey(track),
+      track: track,
+      addedAt: DateTime.tryParse(addedAt) ?? DateTime(1970),
+    );
+  }
+
+  Future<void> _publishSpotifyCache() => _mutate(() async {
+    final rows = await _db.spotifyLikedRows();
+    if (!ref.mounted || !SpotifyService.instance.loggedIn.value) return;
+    state = state.copyWith(
+      spotifyLoved: [
+        for (final row in rows)
+          _spotifyEntry(
+            row['track_json'] as String,
+            row['added_at'] as String,
+          ),
+      ],
+    );
+  });
+
+  Future<void> _forgetSpotify() async {
+    _spotifyGeneration++;
+    _spotifySync = null;
+    _changedInSync.clear();
+    try {
+      await _mutate(() async {
+        await _db.clearSpotifyLikes();
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.remove(_spotifySyncedKey);
+        if (ref.mounted) state = state.copyWith(spotifyLoved: const []);
+      });
+    } catch (e, stack) {
+      _log.e('Failed to clear Spotify likes', e, stack);
+    }
+  }
+
+  /// Reads Liked Songs, at most every 15 minutes unless [force] is set.
+  Future<void> syncSpotifyLikes({bool force = false}) {
+    if (!SpotifyService.supported || !SpotifyService.instance.loggedIn.value) {
+      return Future.value();
+    }
+    return _spotifySync ??= _runSpotifySync(force).whenComplete(() {
+      _spotifySync = null;
+    });
+  }
+
+  Future<void> _runSpotifySync(bool force) async {
+    final generation = _spotifyGeneration;
+    bool stale() => !ref.mounted || generation != _spotifyGeneration;
+    try {
+      _changedInSync.clear();
+      await _publishSpotifyCache();
+      for (final op in await _db.spotifyLikeOps()) {
+        if (stale()) return;
+        await _sendSpotifyLike(
+          op['uri'] as String,
+          op['liked'] == 1,
+          op['added_at'] as String,
+        );
+      }
+      final prefs = await SharedPreferences.getInstance();
+      final last = prefs.getInt(_spotifySyncedKey) ?? 0;
+      final now = DateTime.now();
+      if (!force &&
+          now.millisecondsSinceEpoch - last < _spotifySyncGap.inMilliseconds) {
+        return;
+      }
+      final answer = await SpotifyService.instance.likedAll();
+      if (answer == null || stale()) return;
+      final account = answer['account'] as String;
+      final tracks = answer['tracks'] as List<dynamic>;
+      await _mutate(() async {
+        if (stale()) return;
+        final rows = <String, Map<String, Object?>>{};
+        for (final (index, raw) in tracks.indexed) {
+          final item = raw as Map<String, dynamic>;
+          final uri = item['uri'] as String;
+          final track = Track(
+            id: uri,
+            name: item['name'] as String,
+            artistName: item['subtitle'] as String? ?? '',
+            albumName: item['album'] as String? ?? '',
+            coverUrl: item['image'] as String?,
+            duration: ((item['durationMs'] as num?) ?? 0) ~/ 1000,
+            source: 'spotify-web',
+          );
+          // Without a date, keep the order Spotify answered in.
+          final added =
+              DateTime.tryParse('${item['addedAt']}') ??
+              now.subtract(Duration(seconds: index));
+          rows[uri] = {
+            'uri': uri,
+            'track_json': jsonEncode(track.toJson()),
+            'added_at': added.toUtc().toIso8601String(),
+          };
+        }
+        // Unsent and just made changes win over what was read.
+        void keep(String uri, bool liked, String json, String addedAt) {
+          if (!liked) {
+            rows.remove(uri);
+          } else {
+            rows.putIfAbsent(
+              uri,
+              () => {'uri': uri, 'track_json': json, 'added_at': addedAt},
+            );
+          }
+        }
+
+        for (final op in await _db.spotifyLikeOps()) {
+          keep(
+            op['uri'] as String,
+            op['liked'] == 1,
+            op['track_json'] as String,
+            op['added_at'] as String,
+          );
+        }
+        for (final MapEntry(:key, :value) in _changedInSync.entries) {
+          keep(
+            key,
+            value.$1,
+            jsonEncode(value.$2.track.toJson()),
+            value.$2.addedAt.toUtc().toIso8601String(),
+          );
+        }
+        if (stale()) return;
+        await _db.replaceSpotifyLiked(account, rows.values.toList());
+        await prefs.setInt(_spotifySyncedKey, now.millisecondsSinceEpoch);
+        _log.i('Spotify likes synced: ${rows.length}');
+      });
+      if (!stale()) await _publishSpotifyCache();
+    } catch (e, stack) {
+      _log.e('Spotify likes sync failed', e, stack);
+    }
+  }
+
+  Future<void> _sendSpotifyLike(String uri, bool liked, String addedAt) async {
+    if (await SpotifyService.instance.setLiked(uri, liked)) {
+      await _db.finishSpotifyLike(uri, addedAt);
+    }
+  }
+
+  /// Saves the change locally, then sends it. Runs inside [_mutate].
+  Future<void> _changeSpotifyLike(String uri, Track track, bool liked) async {
+    final now = DateTime.now().toUtc();
+    final addedAt = now.toIso8601String();
+    await _db.queueSpotifyLike(uri, liked, jsonEncode(track.toJson()), addedAt);
+    if (!ref.mounted) return;
+    final entry = CollectionTrackEntry(
+      key: trackCollectionKey(track),
+      track: track,
+      addedAt: now,
+    );
+    if (_spotifySync != null) _changedInSync[uri] = (liked, entry);
+    final id = uri.split(':').last;
+    state = state.copyWith(
+      spotifyLoved: [
+        if (liked) entry,
+        for (final other in state.spotifyLoved)
+          if (spotifyTrackId(other.track) != id) other,
+      ],
+    );
+    unawaited(
+      _sendSpotifyLike(uri, liked, addedAt).catchError(
+        (Object e) => _log.w('Spotify like stays queued: $e'),
+      ),
+    );
+  }
+
+  /// Removes every form of [tracks] from both lists. Runs inside [_mutate].
+  Future<int> _unlove(List<Track> tracks) async {
+    final ids = {for (final track in tracks) ...lovedIdentities(track)};
+    bool matches(CollectionTrackEntry entry) =>
+        lovedIdentities(entry.track).any(ids.contains);
+    final removed = state.allLoved.where(matches).length;
+    final local = {for (final e in state.loved.where(matches)) e.key};
+    final remote = {
+      for (final e in state.spotifyLoved.where(matches))
+        'spotify:track:${spotifyTrackId(e.track)}': e.track,
+    };
+    // A Mornye like of a streamed song may not be in the cache yet.
+    for (final track in [...tracks, for (final e in state.loved) if (matches(e)) e.track]) {
+      final uri = spotifyStreamUri(track);
+      if (uri != null) remote.putIfAbsent(uri, () => track);
+    }
+    if (local.isNotEmpty) {
+      await _db.deleteLovedTracks(local.toList(growable: false));
+      if (!ref.mounted) return removed;
+      state = state.copyWith(
+        loved: state.loved
+            .where((entry) => !local.contains(entry.key))
+            .toList(growable: false),
+      );
+    }
+    if (SpotifyService.supported && SpotifyService.instance.loggedIn.value) {
+      for (final MapEntry(:key, :value) in remote.entries) {
+        if (!ref.mounted) break;
+        await _changeSpotifyLike(key, value, false);
+      }
+    }
+    return removed;
   }
 
   Future<void> _ensureLoaded() async {
@@ -278,17 +519,28 @@ class LibraryCollectionsNotifier extends Notifier<LibraryCollectionsState> {
   );
 
   Future<bool> toggleLoved(Track track) async {
-    final loved = await _toggleTrackEntry(
-      track,
-      contains: (key) => state.containsLovedKey(key),
-      select: (state) => state.loved,
-      withList: (list) => state.copyWith(loved: list),
-      dbDelete: _db.deleteLovedEntry,
-      dbUpsert: _db.upsertLovedEntry,
-    );
+    final loved = await _mutate(() async {
+      if (state.isLoved(track)) {
+        await _unlove([track]);
+        return false;
+      }
+      final entry = CollectionTrackEntry(
+        key: trackCollectionKey(track),
+        track: track,
+        addedAt: DateTime.now(),
+      );
+      await _db.upsertLovedEntry(
+        trackKey: entry.key,
+        trackJson: jsonEncode(track.toJson()),
+        addedAt: entry.addedAt.toIso8601String(),
+      );
+      if (!ref.mounted) return true;
+      state = state.copyWith(loved: [entry, ...state.loved]);
+      final uri = spotifyStreamUri(track);
+      if (uri != null) await _changeSpotifyLike(uri, track, true);
+      return true;
+    });
     if (loved) _endorse([track], AutoplayFeedbackKind.loved);
-    final uri = spotifyStreamUri(track);
-    if (uri != null) unawaited(SpotifyService.instance.setLiked(uri, loved));
     return loved;
   }
 
@@ -322,19 +574,7 @@ class LibraryCollectionsNotifier extends Notifier<LibraryCollectionsState> {
     final selected = tracks.toList(growable: false);
     if (selected.isEmpty) return (removed: false, count: 0);
     if (selected.every(state.isLoved)) {
-      final keys = selected.map(trackCollectionKey).toSet();
-      await _db.deleteLovedTracks(keys.toList(growable: false));
-      if (ref.mounted) {
-        final nextLovedKeys = Set<String>.of(state.lovedKeysView)
-          ..removeAll(keys);
-        state = state.copyWith(
-          loved: state.loved
-              .where((entry) => !keys.contains(entry.key))
-              .toList(growable: false),
-          lovedKeys: nextLovedKeys,
-        );
-      }
-      return (removed: true, count: keys.length);
+      return (removed: true, count: await _unlove(selected));
     }
 
     final now = DateTime.now();
@@ -366,6 +606,10 @@ class LibraryCollectionsNotifier extends Notifier<LibraryCollectionsState> {
           loved: [...prepared.entries.reversed, ...state.loved],
           lovedKeys: nextLovedKeys,
         );
+        for (final entry in prepared.entries) {
+          final uri = spotifyStreamUri(entry.track);
+          if (uri != null) await _changeSpotifyLike(uri, entry.track, true);
+        }
       }
       return (removed: false, count: prepared.entries.length);
     } finally {
@@ -480,14 +724,13 @@ class LibraryCollectionsNotifier extends Notifier<LibraryCollectionsState> {
         dbDelete: _db.deleteWishlistTracks,
       );
 
-  Future<int> removeLovedTracks(Iterable<String> trackKeys) =>
-      _removeTrackEntries(
-        trackKeys,
-        contains: (key) => state.containsLovedKey(key),
-        select: () => state.loved,
-        withList: (list) => state.copyWith(loved: list),
-        dbDelete: _db.deleteLovedTracks,
-      );
+  Future<int> removeLovedTracks(Iterable<String> trackKeys) => _mutate(() async {
+    final keys = trackKeys.toSet();
+    return _unlove([
+      for (final entry in state.allLoved)
+        if (keys.contains(entry.key)) entry.track,
+    ]);
+  });
 
   Future<String> createPlaylist(String name) => _mutate(() async {
     final now = DateTime.now();
@@ -1002,6 +1245,9 @@ class LibraryCollectionsNotifier extends Notifier<LibraryCollectionsState> {
     List<String> orderedKeys,
   ) => _mutate(() async {
     if (mode == LibraryTracksFolderMode.playlist) return false;
+    if (mode == LibraryTracksFolderMode.loved && state.spotifyLoved.isNotEmpty) {
+      return false;
+    }
     final entries = mode == LibraryTracksFolderMode.loved
         ? state.loved
         : state.wishlist;
