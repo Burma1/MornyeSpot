@@ -103,6 +103,21 @@ class SpotifyService {
     return false;
   }
 
+  /// Every track of a playlist. Throws when it cannot be read.
+  Future<List<SpotifyItem>> playlistTracks(String uri) async {
+    final json = await _channel.invokeMethod<String>('playlist', {'uri': uri});
+    return [
+      for (final raw in jsonDecode(json ?? '[]') as List<dynamic>)
+        SpotifyItem(
+          uri: raw['uri'] as String,
+          name: raw['name'] as String,
+          subtitle: raw['subtitle'] as String? ?? '',
+          image: raw['image'] as String?,
+          durationMs: (raw['durationMs'] as num?)?.toInt() ?? 0,
+        ),
+    ];
+  }
+
   /// Tells Spotify not to suggest [uri]. False if it was not saved.
   Future<bool> setBanned(String uri, bool banned) async {
     try {

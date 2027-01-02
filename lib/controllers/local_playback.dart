@@ -1,4 +1,5 @@
 import 'package:mornye/screens/spotify/spotify_views.dart';
+import 'package:mornye/services/spotify/spotify_radio.dart';
 import 'package:mornye/services/spotify/spotify_service.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -49,28 +50,70 @@ Future<bool> playLocalIfAvailable(
     queue: queue,
     queueIndex: queueIndex,
   );
-  if (local || spotifyStreamUri(track) == null) return local;
-  final list = queue != null && queue.any((t) => t.id == track.id)
-      ? queue
-      : [track];
-  final items = <SpotifyItem>[];
-  var index = 0;
-  for (final entry in list) {
-    final uri = spotifyStreamUri(entry);
-    if (uri == null) continue;
-    if (entry.id == track.id) index = items.length;
-    items.add(
+  if (local || !spotifyReady || !context.mounted) return local;
+  await streamFromSpotify(
+    context,
+    ref,
+    track,
+    queue: queue,
+    queueIndex: queueIndex,
+  );
+  return true;
+}
+
+/// Streams [track], with the rest of [queue] after it. A song that came from
+/// another catalogue is found in Spotify by name.
+Future<void> streamFromSpotify(
+  BuildContext context,
+  WidgetRef ref,
+  Track track, {
+  List<Track>? queue,
+  int queueIndex = 0,
+}) async {
+  var uri = spotifyStreamUri(track);
+  try {
+    uri ??= await findSpotifyUri(
+      track.name,
+      track.artistName,
+      isrc: track.isrc,
+    );
+  } catch (_) {
+    uri = null;
+  }
+  if (!context.mounted) return;
+  if (uri == null) {
+    showAppSnackBar(
+      context,
+      content: Text('Не нашлось в Spotify: ${track.name}'),
+    );
+    return;
+  }
+  var list = queue ?? [track];
+  var start =
+      queueIndex >= 0 && queueIndex < list.length && list[queueIndex].id == track.id
+      ? queueIndex
+      : list.indexWhere((entry) => entry.id == track.id);
+  if (start < 0) {
+    list = [track];
+    start = 0;
+  }
+  playSpotify(ref, [
+    for (final (index, entry) in list.indexed)
       SpotifyItem(
-        uri: uri,
+        uri: index == start
+            ? uri
+            : spotifyStreamUri(entry) ??
+                  spotifyLookupSource(
+                    entry.name,
+                    entry.artistName,
+                    entry.isrc,
+                  ),
         name: entry.name,
         subtitle: entry.artistName,
         image: entry.coverUrl,
         durationMs: entry.duration * 1000,
       ),
-    );
-  }
-  playSpotify(ref, items, index);
-  return true;
+  ], start);
 }
 
 Future<bool> _playLocalCopy(

@@ -1,7 +1,9 @@
 import 'dart:async';
 
 import 'package:mornye/services/playback_deck.dart';
+import 'package:mornye/services/spotify/spotify_radio.dart';
 import 'package:mornye/services/spotify/spotify_service.dart';
+import 'package:mornye/services/spotify/spotify_wave.dart';
 import 'package:mornye/services/switching_playback_deck.dart';
 
 /// Sends `spotify:` sources to the Web Player and everything else to the
@@ -36,6 +38,9 @@ class SpotifyPlaybackDeck implements PlaybackDeck {
   final _completions = StreamController<void>.broadcast();
 
   String? _uri;
+
+  /// What the Web Player was asked for: [_uri] unless that is a lookup.
+  String? _track;
   PlaybackDeckState _state = PlaybackDeckState.stopped;
   Duration _position = Duration.zero;
   Duration? _duration;
@@ -63,13 +68,14 @@ class SpotifyPlaybackDeck implements PlaybackDeck {
   }
 
   void _onEvent(Map<String, dynamic> event) {
-    if (_uri == null || event['uri'] != _uri) return;
+    if (_uri == null || event['uri'] != _track) return;
     final length = (event['durationMs'] as num?)?.toInt() ?? 0;
     if (length > 0 && length != _duration?.inMilliseconds) {
       _duration = Duration(milliseconds: length);
       _durations.add(_duration!);
     }
     if (event['ended'] == true) {
+      SpotifyWave.instance.onTrackEnded(_uri!);
       _setState(PlaybackDeckState.completed);
       _completions.add(null);
       return;
@@ -88,7 +94,9 @@ class SpotifyPlaybackDeck implements PlaybackDeck {
 
   void _load(String uri) {
     _revision++;
+    SpotifyWave.instance.onTrackChange(uri);
     _uri = uri;
+    _track = uri.startsWith('spotify:find:') ? null : uri;
     _duration = null;
     _moveTo(Duration.zero);
     _setState(PlaybackDeckState.stopped);
@@ -157,7 +165,10 @@ class SpotifyPlaybackDeck implements PlaybackDeck {
     final from = _state == PlaybackDeckState.completed ? Duration.zero : _now;
     _commandAt = DateTime.now();
     try {
-      await SpotifyService.instance.play(uri, from.inMilliseconds);
+      final track = await resolveSpotifySource(uri);
+      if (revision != _revision) return;
+      _track = track;
+      await SpotifyService.instance.play(track, from.inMilliseconds);
     } catch (_) {
       if (revision == _revision) rethrow;
     }

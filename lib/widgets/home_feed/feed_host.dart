@@ -18,6 +18,7 @@ class FeedSong {
     required this.playing,
     required this.press,
     this.preview,
+    this.stream,
   });
 
   /// What its one button does.
@@ -36,7 +37,10 @@ class FeedSong {
   bool get heard => preview != null && preview!.status != PreviewStatus.idle;
 
   /// A press on the song itself; null where only its menu is left.
-  VoidCallback? get tap => owned ? press : preview?.press;
+  VoidCallback? get tap => owned ? press : stream ?? preview?.press;
+
+  /// Plays a song that has no file, where it can be streamed.
+  final VoidCallback? stream;
 }
 
 /// What the pieces of the page ask of the screen that shows them.

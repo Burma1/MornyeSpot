@@ -342,7 +342,7 @@
             ' buffering=' + st.isBuffering);
           // Sending again never unstuck a song that hangs buffering; a new page may.
           if (st.isBuffering) throw new Error('stalled');
-          return Promise.resolve(send_()).then(function () { return started(wait); })
+          return Promise.resolve(send_()).then(function () { return started(retried ? wait : 5000); })
             .catch(function () { throw new Error('stalled'); });
         }).then(function () {
           if (mine === attempt) starting = false;
@@ -445,6 +445,35 @@
     }).catch(function (e) { send('result', { id: id, error: 'liked: ' + e.message }); });
   }
 
+  // Every page of a playlist, as the signed-in account sees it.
+  function playlist(id, uri) {
+    until(findServices, 30000).then(function (s) {
+      var api = s.get('PlaylistAPI');
+      if (!api) throw new Error('no PlaylistAPI');
+      var tracks = [], last = null;
+      function page(offset) {
+        return api.getContents(uri, { offset: offset, limit: 100 }).then(function (answer) {
+          var items = answer && answer.items;
+          if (!items) throw new Error('no items at ' + offset);
+          var first = items[0] && (items[0].uid || items[0].uri);
+          if (!items.length || (offset && first === last)) return tracks; // offset ignored
+          last = first;
+          items.forEach(function (w) {
+            var track = trackOf(w);
+            if (!track) return;
+            var inner = w.track || w;
+            track.album = ((inner.album || inner.albumOfTrack) || {}).name || '';
+            tracks.push(track);
+          });
+          var next = offset + items.length, total = answer.totalLength;
+          return (typeof total === 'number' ? next < total : items.length === 100) ? page(next) : tracks;
+        });
+      }
+      return page(0);
+    }).then(function (tracks) { send('result', { id: id, value: JSON.stringify(tracks) }); })
+      .catch(function (e) { send('result', { id: id, error: 'playlist: ' + e.message }); });
+  }
+
   // A dislike: hidden from radio and mixes, and left out of the taste profile.
   function ban(id, uri, banned) {
     until(findServices, 30000).then(function (s) {
@@ -464,6 +493,7 @@
   window.__mornye = {
     ban: ban,
     likedAll: likedAll,
+    playlist: playlist,
     like: like,
     relayed: relayed,
     parse: parse,

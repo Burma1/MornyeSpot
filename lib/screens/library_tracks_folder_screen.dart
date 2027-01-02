@@ -1,6 +1,10 @@
+import 'dart:async';
+
 import 'dart:io';
 import 'dart:math';
 
+import 'package:mornye/controllers/local_playback.dart';
+import 'package:mornye/services/spotify/spotify_radio.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
@@ -863,6 +867,18 @@ class _LibraryTracksFolderScreenState
     final track = tracks[index];
     if (inHistory) {
       await _playFrom(tracks, index);
+    } else if (spotifyReady) {
+      if (await _hasFile(track)) {
+        if (mounted) await _playFrom(tracks, index);
+      } else if (mounted) {
+        await streamFromSpotify(
+          context,
+          ref,
+          track,
+          queue: tracks,
+          queueIndex: index,
+        );
+      }
     } else if (widget.mode == LibraryTracksFolderMode.wishlist) {
       downloadSingleTrack(context, ref, track);
     } else if (await _hasFile(track)) {
@@ -2157,12 +2173,29 @@ class _CollectionTrackTile extends ConsumerWidget {
                       );
               },
             )
+          // A streamed song keeps its download button.
+          : spotifyReady
+          ? AppIconButton(
+              tooltip: context.l10n.dialogDownload,
+              icon: const Icon(Icons.download_outlined),
+              onPressed: () => _downloadTrack(context, ref),
+            )
           // A song with no file yet can still be sampled.
           : track.hasPreview
           ? PreviewButton(track: track)
           : null,
       onTap: isSelectionMode
           ? onTap
+          : spotifyReady && !hasFile
+          ? () => unawaited(
+              streamFromSpotify(
+                context,
+                ref,
+                track,
+                queue: folderTracks,
+                queueIndex: trackIndex,
+              ),
+            )
           : mode == LibraryTracksFolderMode.wishlist
           ? () => _downloadTrack(context, ref)
           : hasFile

@@ -2654,6 +2654,11 @@ class _HomeRecommendationTileState
           onPreview: () => _acted(SuggestionAction.previewed),
         ),
         onTap: () {
+          if (spotifyReady) {
+            _acted(SuggestionAction.previewed);
+            unawaited(streamFromSpotify(context, ref, track));
+            return;
+          }
           _acted(SuggestionAction.downloaded);
           downloadSingleTrack(context, ref, track);
         },

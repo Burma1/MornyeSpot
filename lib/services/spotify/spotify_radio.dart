@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:math';
 
 import 'package:mornye/models/track.dart';
@@ -21,30 +22,85 @@ bool get spotifyReady {
   }
 }
 
-String _songKey(String title, String artist) =>
-    '${title.trim().toLowerCase()}|${artist.split(',').first.trim().toLowerCase()}';
+/// Title and first artist, without the noise catalogues disagree about.
+String spotifySongKey(String title, String artist) {
+  String clean(String value) => value
+      .toLowerCase()
+      .replaceAll('ё', 'е')
+      .replaceAll(RegExp(r'\((feat|ft|with)[^)]*\)'), '')
+      .replaceAll(
+        RegExp(r' - .*(remaster|version|edit|bonus).*$'),
+        '',
+      )
+      .replaceAll(RegExp(r'[^\p{L}\p{N}]+', unicode: true), '');
+  final first = artist.split(RegExp(r',|;|&| feat\.? ')).first;
+  return '${clean(title)}|${clean(first)}';
+}
 
 String? _spotifyId(String value) {
   final id = value.split(':').last;
   return RegExp(r'^[A-Za-z0-9]{22}$').hasMatch(id) ? id : null;
 }
 
+final _found = <String, String>{};
+
+/// The Spotify URI of a song known only by its name, or null.
+Future<String?> findSpotifyUri(
+  String title,
+  String artist, {
+  String? isrc,
+}) async {
+  final wanted = spotifySongKey(title, artist);
+  if (_found[wanted] case final uri?) return uri;
+  final found = await PlatformBridge.searchTracksWithMetadataProvider(
+    _extension,
+    '$title ${artist.split(',').first}',
+    limit: 10,
+  ).timeout(const Duration(seconds: 12));
+  String? byName;
+  for (final map in found) {
+    final track = Track.fromBackendMap(map);
+    final id = _spotifyId(track.id);
+    if (id == null) continue;
+    final uri = 'spotify:track:$id';
+    // The same recording beats a namesake.
+    if (isrc != null &&
+        isrc.isNotEmpty &&
+        track.isrc?.toUpperCase() == isrc.toUpperCase()) {
+      return _found[wanted] = uri;
+    }
+    if (spotifySongKey(track.name, track.artistName) == wanted) {
+      byName ??= uri;
+    }
+  }
+  if (byName != null) _found[wanted] = byName;
+  return byName;
+}
+
+/// A queue entry for a song whose Spotify track is looked up when it plays.
+String spotifyLookupSource(String title, String artist, String? isrc) =>
+    'spotify:find:${base64Url.encode(utf8.encode(jsonEncode([title, artist, isrc])))}';
+
+/// The track to play for [source], looking a [spotifyLookupSource] up.
+Future<String> resolveSpotifySource(String source) async {
+  if (!source.startsWith('spotify:find:')) return source;
+  final data =
+      jsonDecode(utf8.decode(base64Url.decode(source.substring(13))))
+          as List<dynamic>;
+  final uri = await findSpotifyUri(
+    data[0] as String,
+    data[1] as String,
+    isrc: data[2] as String?,
+  );
+  if (uri == null) throw StateError('Нет в Spotify: ${data[0]}');
+  return uri;
+}
+
 /// The Spotify ID of a song. A downloaded file is looked up by name.
 Future<String?> _resolve(String source, String title, String artist) async {
   if (source.startsWith('spotify:track:')) return _spotifyId(source);
-  final found = await PlatformBridge.searchTracksWithMetadataProvider(
-    _extension,
-    '$title $artist',
-    limit: 5,
-  );
-  final wanted = _songKey(title, artist);
-  for (final map in found) {
-    final track = Track.fromBackendMap(map);
-    if (_songKey(track.name, track.artistName) == wanted) {
-      return _spotifyId(track.id);
-    }
-  }
-  return null;
+  final uri = await findSpotifyUri(title, artist);
+  return uri == null ? null : _spotifyId(uri);
 }
 
 /// Songs Spotify finds similar to [seeds], without disliked ones and
@@ -85,7 +141,7 @@ Future<List<PlayableMedia>> spotifyRadio(
       final seen = <String>{
         for (final item in [...seeds, ...exclude]) ...[
           item.source,
-          _songKey(item.title, item.artist),
+          spotifySongKey(item.title, item.artist),
         ],
       };
       final songs = <PlayableMedia>[];
@@ -94,7 +150,7 @@ Future<List<PlayableMedia>> spotifyRadio(
         final id = _spotifyId(track.id);
         if (id == null) continue;
         final uri = 'spotify:track:$id';
-        final key = _songKey(track.name, track.artistName);
+        final key = spotifySongKey(track.name, track.artistName);
         if (disliked.contains(uri) || seen.contains(uri) || !seen.add(key)) {
           continue;
         }

@@ -151,6 +151,20 @@ class _RecommendedHost implements FeedHost {
             }
           : state.press,
       preview: preview,
+      stream: spotifyReady
+          ? () {
+              _acted(song, SuggestionAction.previewed);
+              unawaited(
+                streamFromSpotify(
+                  context,
+                  ref,
+                  track,
+                  queue: batch.tracks,
+                  queueIndex: batch.placeOf(item),
+                ),
+              );
+            }
+          : null,
     );
   }
 

@@ -757,9 +757,15 @@ class _MusicAutoplay {
 
   Future<bool> _fillFromSpotify(PlayableMedia seed, int generation) async {
     final revision = handler._sessionQueueRevision;
-    final songs = await spotifyRadio(
+    final wanted = 6 - (handler._media.length - handler._index - 1);
+    // A wave refills from itself; any other queue from its last song.
+    final wave = SpotifyWave.instance;
+    var songs = wave.owns(seed.source)
+        ? await wave.nextBatch(wanted)
+        : const <PlayableMedia>[];
+    songs = songs.isNotEmpty ? songs : await spotifyRadio(
       [seed],
-      limit: 6 - (handler._media.length - handler._index - 1),
+      limit: wanted,
       exclude: [
         ...handler._media,
         for (final item in handler._media)

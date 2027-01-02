@@ -16,6 +16,7 @@ import 'package:flutter/widgets.dart'
     show AppLifecycleState, WidgetsBinding, WidgetsBindingObserver;
 import 'package:mornye/services/spotify/spotify_deck.dart';
 import 'package:mornye/services/spotify/spotify_radio.dart';
+import 'package:mornye/services/spotify/spotify_wave.dart';
 import 'package:mornye/services/playback_notification.dart';
 import 'package:audio_session/audio_session.dart'
     show

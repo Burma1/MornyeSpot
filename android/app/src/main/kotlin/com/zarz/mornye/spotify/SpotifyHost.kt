@@ -167,6 +167,10 @@ object SpotifyHost {
                     val banned = call.argument<Boolean>("banned") == true
                     return ask(result) { id -> "ban($id,$uri,$banned)" }
                 }
+                "playlist" -> {
+                    val uri = JSONObject.quote(call.argument<String>("uri") ?: "")
+                    return ask(result) { id -> "playlist($id,$uri)" }
+                }
                 "likedAll" -> return ask(result) { id -> "likedAll($id)" }
                 "diagnose" -> return ask(result) { id -> "diagnose($id)" }
                 "pause" -> {

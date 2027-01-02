@@ -1,3 +1,4 @@
+import 'package:mornye/services/spotify/spotify_radio.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart' show ProviderListenable;
@@ -202,7 +203,7 @@ class TrackListTile extends ConsumerWidget {
     required bool isQueued,
     required bool hasLocalPlaybackCandidate,
   }) async {
-    if (isQueued) return;
+    if (isQueued && !spotifyReady) return;
 
     void download({bool another = false}) => LiftedCover.opening(
       context,
@@ -210,7 +211,9 @@ class TrackListTile extends ConsumerWidget {
     );
 
     final settings = ref.read(settingsProvider);
-    if (settings.allowQualityVariants && hasLocalPlaybackCandidate) {
+    if (!spotifyReady &&
+        settings.allowQualityVariants &&
+        hasLocalPlaybackCandidate) {
       download(another: true);
       return;
     }
@@ -240,7 +243,8 @@ class TrackListTile extends ConsumerWidget {
     List<Track>? queue,
     int queueIndex = 0,
   }) async {
-    if (ref.read(downloadQueueLookupProvider).byTrackId.containsKey(track.id)) {
+    if (!spotifyReady &&
+        ref.read(downloadQueueLookupProvider).byTrackId.containsKey(track.id)) {
       return;
     }
     final settings = ref.read(settingsProvider);
@@ -254,7 +258,9 @@ class TrackListTile extends ConsumerWidget {
               trackName: track.name,
               artistName: track.artistName,
             );
-    if (settings.allowQualityVariants && (isInHistory || isInLocalLibrary)) {
+    if (!spotifyReady &&
+        settings.allowQualityVariants &&
+        (isInHistory || isInLocalLibrary)) {
       onDownload(forceQualityPicker: true);
       return;
     }

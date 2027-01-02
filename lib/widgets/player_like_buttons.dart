@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:mornye/services/spotify/spotify_radio.dart';
+import 'package:mornye/services/spotify/spotify_wave.dart';
 import 'package:audio_service/audio_service.dart' show MediaItem;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -22,6 +23,7 @@ class PlayerDislikeButton extends ConsumerWidget {
       if (readPlayerItemLoved(ref, item)) {
         await togglePlayerItemLoved(context, ref, item);
       }
+      SpotifyWave.instance.dislike(item.artist ?? '');
       await player.next();
       unawaited(
         dislikeOnSpotify(item.id, item.title, item.artist ?? ''),

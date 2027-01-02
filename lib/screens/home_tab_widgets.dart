@@ -647,7 +647,7 @@ class _TrackItemWithStatus extends ConsumerWidget {
                     ),
                   ),
                   PreviewButton(track: track),
-                  if (spotifyStreamUri(track) != null && !isQueued && !isInHistory)
+                  if (spotifyReady && !isQueued && !isInHistory)
                     IconButton(
                       tooltip: context.l10n.dialogDownload,
                       icon: const Icon(Icons.download_outlined),
@@ -824,7 +824,7 @@ class _TrackItemWithStatus extends ConsumerWidget {
               ),
               SizedBox(width: context.tokens.gapSm),
             ],
-            if (spotifyStreamUri(track) != null && !isQueued && !isInHistory)
+            if (spotifyReady && !isQueued && !isInHistory)
               IconButton(
                 tooltip: context.l10n.dialogDownload,
                 icon: const Icon(Icons.download_outlined),
@@ -857,11 +857,10 @@ class _TrackItemWithStatus extends ConsumerWidget {
     required bool isInLocalLibrary,
     required void Function({bool forceQualityPicker}) onDownload,
   }) async {
-    if (isQueued) return;
+    if (isQueued && !spotifyReady) return;
 
     // A tap plays: the downloaded file if there is one, else the stream.
-    if (spotifyStreamUri(track) != null &&
-        await playLocalIfAvailable(context, ref, track)) {
+    if (spotifyReady && await playLocalIfAvailable(context, ref, track)) {
       return;
     }
     if (!context.mounted) return;

@@ -288,6 +288,17 @@ class _ExploreHost implements FeedHost {
       current: state.current,
       playing: state.playing,
       press: state.press,
+      stream: spotifyReady
+          ? () => unawaited(
+              streamFromSpotify(
+                context,
+                ref,
+                batch.tracks[batch.placeOf(song)],
+                queue: batch.tracks,
+                queueIndex: batch.placeOf(song),
+              ),
+            )
+          : null,
     );
   }
 

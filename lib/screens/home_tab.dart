@@ -185,6 +185,8 @@ import 'package:mornye/screens/extension_collection_screens.dart';
 import 'package:mornye/controllers/clickable_metadata.dart';
 import 'package:mornye/controllers/home_search_logic.dart';
 import 'package:mornye/controllers/local_playback.dart';
+import 'package:mornye/services/spotify/spotify_radio.dart';
+import 'package:mornye/widgets/wave_card.dart';
 import 'package:mornye/controllers/track_history_snapshot.dart';
 import 'package:mornye/services/csv_import_service.dart';
 import 'package:mornye/services/cover_download_service.dart';
@@ -1391,6 +1393,8 @@ class _HomeTabState extends ConsumerState<HomeTab>
                         const SliverToBoxAdapter(child: AppCrashBanner()),
                       if (_showsSearch && !searchToolbar)
                         _buildSearchBarSliver(),
+                      if (_showsHome && SpotifyService.supported)
+                        const SliverToBoxAdapter(child: WaveCard()),
                       _buildHomeIntroSliver(
                         sectionMotion: sectionMotion,
                         colorScheme: colorScheme,

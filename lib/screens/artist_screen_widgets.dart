@@ -1398,12 +1398,14 @@ extension _ArtistScreenSections on _ArtistScreenState {
     required bool isInHistory,
     required bool isInLocalLibrary,
   }) async {
-    if (isQueued) return;
+    if (isQueued && !spotifyReady) return;
 
     void download() => LiftedCover.opening(row, () => _downloadTrack(track));
 
     final settings = ref.read(settingsProvider);
-    if (settings.allowQualityVariants && (isInHistory || isInLocalLibrary)) {
+    if (!spotifyReady &&
+        settings.allowQualityVariants &&
+        (isInHistory || isInLocalLibrary)) {
       download();
       return;
     }

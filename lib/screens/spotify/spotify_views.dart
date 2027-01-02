@@ -4,7 +4,9 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:mornye/models/track.dart';
 import 'package:mornye/providers/extension_provider.dart';
+import 'package:mornye/widgets/track_detail_actions.dart';
 import 'package:mornye/providers/music_player_provider.dart';
 import 'package:mornye/screens/extension_collection_screens.dart';
 import 'package:mornye/screens/library_tracks_folder_screen.dart';
@@ -54,20 +56,14 @@ Widget _collectionPage(WidgetRef ref, SpotifyItem item) {
     return const LibraryTracksFolderScreen(mode: LibraryTracksFolderMode.loved);
   }
   final parts = item.uri.split(':');
-  if (installed && parts.length == 3) {
+  // Playlists open signed in: the extension cannot see private ones.
+  if (installed && parts.length == 3 && parts[1] != 'playlist') {
     switch (parts[1]) {
       case 'album':
         return ExtensionAlbumScreen(
           extensionId: extensionId,
           albumId: parts[2],
           albumName: item.name,
-          coverUrl: item.image,
-        );
-      case 'playlist':
-        return ExtensionPlaylistScreen(
-          extensionId: extensionId,
-          playlistId: parts[2],
-          playlistName: item.name,
           coverUrl: item.image,
         );
       case 'artist':
@@ -258,11 +254,111 @@ class SpotifyCollectionScreen extends ConsumerStatefulWidget {
 class _SpotifyCollectionScreenState
     extends ConsumerState<SpotifyCollectionScreen> {
   final _spotify = SpotifyService.instance;
+  Future<List<SpotifyItem>>? _playlist;
+
+  bool get _isPlaylist => widget.item.uri.contains(':playlist:');
 
   @override
   void initState() {
     super.initState();
-    unawaited(_spotify.browse(widget.item.path));
+    _load();
+  }
+
+  void _load() {
+    if (_isPlaylist) {
+      final id = widget.item.uri.split(':').last;
+      _playlist = _spotify.playlistTracks('spotify:playlist:$id');
+    } else {
+      unawaited(_spotify.browse(widget.item.path));
+    }
+  }
+
+  Track _trackOf(SpotifyItem item) => Track(
+    id: item.uri,
+    name: item.name,
+    artistName: item.subtitle,
+    albumName: '',
+    coverUrl: item.image,
+    duration: item.durationMs ~/ 1000,
+    source: 'spotify-web',
+  );
+
+  Widget _list(List<SpotifyItem> tracks, {Widget? status}) {
+    final item = widget.item;
+    return ListView.builder(
+      physics: const AlwaysScrollableScrollPhysics(),
+      padding: EdgeInsets.only(bottom: _bottomSpace(context)),
+      itemCount: tracks.length + 1,
+      itemBuilder: (context, index) {
+        if (index == 0) {
+          return Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              children: [
+                SizedBox.square(
+                  dimension: 220,
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(16),
+                    child: _Artwork(item.image),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  tracks.isEmpty
+                      ? item.subtitle
+                      : '${item.subtitle} · треков: ${tracks.length}',
+                ),
+                const SizedBox(height: 12),
+                ?status,
+                if (tracks.isNotEmpty)
+                  Wrap(
+                    spacing: 12,
+                    children: [
+                      FilledButton.icon(
+                        onPressed: () => playSpotify(ref, tracks),
+                        icon: const Icon(Icons.play_arrow),
+                        label: const Text('Слушать'),
+                      ),
+                      FilledButton.tonalIcon(
+                        onPressed: () =>
+                            playSpotify(ref, [...tracks]..shuffle()),
+                        icon: const Icon(Icons.shuffle),
+                        label: const Text('Перемешать'),
+                      ),
+                    ],
+                  ),
+              ],
+            ),
+          );
+        }
+        final track = tracks[index - 1];
+        return ListTile(
+          leading: SizedBox.square(
+            dimension: 48,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(8),
+              child: _Artwork(track.image ?? item.image),
+            ),
+          ),
+          title: Text(
+            track.name,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          subtitle: Text(
+            track.subtitle,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          trailing: IconButton(
+            tooltip: 'Скачать',
+            icon: const Icon(Icons.download_outlined),
+            onPressed: () => downloadSingleTrack(context, ref, _trackOf(track)),
+          ),
+          onTap: () => playSpotify(ref, tracks, index - 1),
+        );
+      },
+    );
   }
 
   @override
@@ -270,66 +366,52 @@ class _SpotifyCollectionScreenState
     final item = widget.item;
     return Scaffold(
       appBar: AppBar(title: Text(item.name)),
-      body: ValueListenableBuilder<Map<String, List<SpotifyItem>>>(
-        valueListenable: _spotify.collections,
-        builder: (context, collections, _) {
-          final tracks = collections[item.path] ?? const <SpotifyItem>[];
-          return ListView.builder(
-            padding: EdgeInsets.only(bottom: _bottomSpace(context)),
-            itemCount: tracks.length + 1,
-            itemBuilder: (context, index) {
-              if (index == 0) {
-                return Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    children: [
-                      SizedBox.square(
-                        dimension: 220,
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(16),
-                          child: _Artwork(item.image),
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      Text(item.subtitle),
-                      const SizedBox(height: 12),
-                      if (tracks.isEmpty)
-                        const CircularProgressIndicator()
-                      else
-                        FilledButton.icon(
-                          onPressed: () => playSpotify(ref, tracks),
-                          icon: const Icon(Icons.play_arrow),
-                          label: const Text('Слушать'),
-                        ),
-                    ],
-                  ),
+      body: _isPlaylist
+          ? RefreshIndicator(
+              onRefresh: () async {
+                setState(_load);
+                // The page itself shows a failure.
+                await _playlist?.then<void>((_) {}, onError: (Object _) {});
+              },
+              child: FutureBuilder<List<SpotifyItem>>(
+                future: _playlist,
+                builder: (context, snapshot) => _list(
+                  snapshot.data ?? const [],
+                  status: snapshot.connectionState != ConnectionState.done
+                      ? const CircularProgressIndicator()
+                      : snapshot.hasError
+                      ? Column(
+                          children: [
+                            Text(
+                              'Не удалось открыть плейлист:\n${snapshot.error}',
+                              textAlign: TextAlign.center,
+                            ),
+                            const SizedBox(height: 8),
+                            FilledButton(
+                              onPressed: () => setState(_load),
+                              child: const Text('Повторить'),
+                            ),
+                          ],
+                        )
+                      : (snapshot.data?.isEmpty ?? true)
+                      ? const Text('В плейлисте нет треков')
+                      : null,
+                ),
+              ),
+            )
+          : ValueListenableBuilder<Map<String, List<SpotifyItem>>>(
+              valueListenable: _spotify.collections,
+              builder: (context, collections, _) {
+                final tracks =
+                    collections[item.path] ?? const <SpotifyItem>[];
+                return _list(
+                  tracks,
+                  status: tracks.isEmpty
+                      ? const CircularProgressIndicator()
+                      : null,
                 );
-              }
-              final track = tracks[index - 1];
-              return ListTile(
-                leading: SizedBox.square(
-                  dimension: 48,
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(8),
-                    child: _Artwork(track.image ?? item.image),
-                  ),
-                ),
-                title: Text(
-                  track.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                subtitle: Text(
-                  track.subtitle,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                onTap: () => playSpotify(ref, tracks, index - 1),
-              );
-            },
-          );
-        },
-      ),
+              },
+            ),
     );
   }
 }
